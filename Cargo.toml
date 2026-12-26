@@ -1,6 +1,6 @@
 [package]
 name = "hradlo"
-version = "0.2.23"
+version = "0.2.24"
 edition = "2021"
 description = "Control of a model railway: panel, train routes, automatic operation, decoders"
 license = "GPL-3.0-or-later"

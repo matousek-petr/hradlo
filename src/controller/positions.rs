@@ -4,7 +4,8 @@
 //! The places are stored continuously. After the next start they are only an
 //! offer: the program compares them with the sensors and the user confirms them,
 //! because somebody may have moved the trains by hand in the meantime. Confirmed
-//! trains stay paused until the user lets the traffic go on.
+//! trains stay paused until the user lets the traffic go on. A train sent somewhere
+//! is offered even when it has arrived, because only this memory knows where it stands.
 //!
 //! The direction in which a locomotive stands is remembered too, even when nobody
 //! is on the way. It may have been turned round by a loop, and its timetable would
@@ -203,7 +204,7 @@ impl Controller {
         self.memory.since = stored.time;
         self.clock = stored.clock.checked();
         // when everybody is home, there is nothing to go on with
-        let finished = stored.trains.iter().all(|p| p.parked);
+        let finished = stored.trains.iter().all(|p| self.is_home(p));
         let offers = stored.trains.iter().filter(|_| !finished).cloned();
         self.memory.offers = offers
             .map(|position| Offer {
@@ -357,6 +358,13 @@ impl Controller {
         self.memory.offers = offers;
     }
 
+    /// It has finished where its timetable starts, so the user is not asked about it.
+    fn is_home(&self, p: &Position) -> bool {
+        let mut trains = self.plan.trains.iter().filter(|t| t.address == p.address);
+        let home = |t: &Train| Some(t.stops.first()?.tracks.first()?.sensor);
+        p.parked && (p.journey.is_none() || trains.any(|t| home(t) == p.place.sensor))
+    }
+
     fn recognize(&self, p: &Position) -> Result<Known, String> {
         let (train, trip) = match p.journey.clone() {
             Some(mut j) => {
@@ -501,10 +509,12 @@ impl Controller {
             .into_iter()
             .partition(|o| trains.contains(&o.position.address));
         let (parked, rest): (Vec<Offer>, Vec<Offer>) =
-            rest.into_iter().partition(|o| o.position.parked);
+            rest.into_iter().partition(|o| self.is_home(&o.position));
         self.memory.offers = rest;
         let witness = self.memory.saved.witness.clone();
-        self.repeat_switches(now);
+        if chosen.iter().any(|o| !o.position.parked) {
+            self.repeat_switches(now);
+        }
         let (mut problems, mut restored): (Vec<String>, Vec<_>) = (vec![], vec![]);
         for o in chosen {
             match self.restore_offer(now, &o) {
@@ -622,16 +632,21 @@ impl Controller {
     }
 
     pub(super) fn positions_json(&self) -> String {
-        let offers = self.memory.offers.iter().filter(|o| !o.position.parked);
+        let offers = self
+            .memory
+            .offers
+            .iter()
+            .filter(|o| !self.is_home(&o.position));
         let trains = json_list(offers.map(|o| {
             let section = self.offered_section(o);
             let problem = self.locate(o).err();
             format!(
-                "{{\"address\":{},\"section\":{},\"place\":{},\"moving\":{},\"problem\":{}}}",
+                "{{\"address\":{},\"section\":{},\"place\":{},\"moving\":{},\"parked\":{},\"problem\":{}}}",
                 o.position.address,
                 section.map_or("null".into(), |s| s.to_string()),
                 text_json(&section.map_or("?".into(), |s| self.section_name(s))),
                 o.position.ride.is_some(),
+                o.position.parked,
                 problem.map_or("null".into(), |p| text_json(&p)),
             )
         }));
@@ -678,7 +693,7 @@ mod tests {
 
     impl Bench {
         /// Closes the program, lets the trains roll to a stop and starts it again.
-        /// Returns addresses of the trains on offer.
+        /// Returns addresses of the trains that were on the way.
         pub fn restart(&mut self) -> Vec<u16> {
             self.r.shut_down(self.t);
             self.run(0.3);
@@ -701,13 +716,23 @@ mod tests {
             if trains.is_empty() {
                 return;
             }
-            let all: Vec<String> = trains.iter().map(u16::to_string).collect();
+            // and those that somebody has sent away from home
+            let offers = self.r.memory.offers.iter().map(|o| &o.position);
+            let away = offers.filter(|p| p.parked && !self.r.is_home(p));
+            let all = trains.iter().copied().chain(away.map(|p| p.address));
+            let all: Vec<String> = all.map(|a| a.to_string()).collect();
             self.command(&format!("restore {}", all.join(" "))).unwrap();
             // whoever is still offered was refused
             let left: Vec<_> = self.r.memory.offers.iter().map(|o| &o.position).collect();
             assert!(left.is_empty(), "{left:?} {:?}", self.r.notices);
             self.run(1.0);
             self.command("resume").unwrap();
+        }
+
+        /// Trains that the panel offers.
+        pub fn offered(&self) -> Vec<serde_json::Value> {
+            let all: serde_json::Value = serde_json::from_str(&self.r.positions_json()).unwrap();
+            all["trains"].as_array().unwrap().clone()
         }
 
         fn problem(&self, a: u16) -> Option<String> {

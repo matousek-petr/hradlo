@@ -100,9 +100,12 @@ function openPlaces() {
     e.preventDefault();
     const chosen = [...rows].filter(([, r]) => r.check.checked).map(([a]) => a);
     if (!chosen.length) { error.textContent = say("Tick at least one train.", "Zaškrtněte aspoň jeden vlak.", "Haken Sie mindestens einen Zug an."); return; }
+    // trains that have arrived just stand there
+    const arrived = offers().every(p => p.parked || !chosen.includes(p.address));
     if (!await command(`restore ${chosen.join(" ")}`)) return;
     o.close();
-    toast(say("The trains will start when you press Continue above.", "Vlaky se rozjedou, až nahoře stisknete Pokračovat.", "Die Züge fahren los, wenn Sie oben auf Weiter drücken."));
+    if (arrived) toast(say("The positions are confirmed.", "Polohy jsou potvrzené.", "Die Positionen sind bestätigt."));
+    else toast(say("The trains will start when you press Continue above.", "Vlaky se rozjedou, až nahoře stisknete Pokračovat.", "Die Züge fahren los, wenn Sie oben auf Weiter drücken."));
   }}, html("h3", {textContent:say("Where the trains stand", "Kde stojí vlaky", "Wo die Züge stehen")}),
     html("p", {textContent:say(`State when Hradlo was closed: ${when}. Keep ticked only the trains that stand on these tracks. The switches under them must not have been moved since then.`, `Stav při vypnutí: ${when}. Nechte zaškrtnuté jen vlaky, které na těchto kolejích stojí. Výhybky pod nimi se od té doby nesměly přestavit.`, `Zustand beim Beenden von Hradlo: ${when}. Lassen Sie nur die Züge angehakt, die auf diesen Gleisen stehen. Die Weichen unter ihnen dürfen seitdem nicht gestellt worden sein.`)}),
     html("div", {className:"places"}, ...[...rows].map(([a, r]) => html("label", {}, r.check, html("b", {textContent:locoName(a)}), r.where))),

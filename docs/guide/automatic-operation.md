@@ -150,13 +150,14 @@ panel, see [Safeguards](safeguards.md).
 
 ## Where the trains stood
 
-While automatic trains run, Hradlo saves their positions. After the next start, it shows you these
-positions together with the data from the sensors. Then do these steps:
+While automatic trains run, Hradlo saves their positions. It also saves the track to which you sent a
+train. After the next start, it shows you these positions together with the data from the sensors.
+Then do these steps:
 
 1. Compare the list with the layout.
 2. Keep the tick only for trains that are really there.
 3. Confirm the list.
-4. Click "Continue". Until then, automatic operation is paused.
+4. If a train was on its way, click "Continue". Until then, automatic operation is paused.
 
 The trains then continue from their positions. If you did not confirm a train, drive it to its home
 track by hand.

@@ -24,10 +24,13 @@ class JourneyForm {
   choices() {
     return plan.locomotives.filter(l => !isAutomatic(l.address)).sort((a, b) => a.name.localeCompare(b.name, LOCALE));
   }
-  /// The track where the program knows the train, or where its timetable starts
+  /// The track where the program knows the train, where it stood before the program was closed,
+  /// or where its timetable starts
   standsAt(address) {
     const r = run(address), t = plan.trains.find(t => t.address === address);
     if (r) return r.section === null ? null : plan.sections[r.section].sensor;
+    const o = offers().find(p => p.address === address);
+    if (o) return o.problem || o.moving || o.section === null ? null : plan.sections[o.section].sensor;
     const home = t && t.stops[0].tracks[0].sensor, i = t ? sectionWith(home) : -1;
     const guest = state.automation.trains.some(o => o.section === i);
     return t && !guest && (state.sensors[home] || [])[0] === true ? home : null;

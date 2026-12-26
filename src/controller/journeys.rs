@@ -1361,6 +1361,71 @@ mod tests {
         assert_eq!(z.r.faces_left(17, home), Some(before));
     }
 
+    /// A train that somebody has sent to a track stands there after the start, too.
+    #[test]
+    fn arrived_before_the_end() {
+        let mut z = Bench::with(&[17]);
+        z.send(17, 6, &[7]);
+        z.arrives(17, 7);
+        let track = z.r.plan.section_with(7).unwrap();
+        for confirmed in [false, true, true] {
+            assert!(z.restart().is_empty(), "nobody is on the way");
+            let offered = z.offered();
+            assert_eq!(offered.len(), 1, "{offered:?}");
+            assert_eq!(offered[0]["address"], 17);
+            assert_eq!(offered[0]["section"], track);
+            assert_eq!(offered[0]["parked"], true);
+            assert_eq!(offered[0]["problem"], serde_json::Value::Null);
+            assert!(!z.r.automated(17));
+            if confirmed {
+                z.sent.clear();
+                z.command("restore 17").unwrap();
+                z.run(5.0);
+                assert!(z.parked(17) && z.offered().is_empty());
+                assert_eq!(z.r.auto.owners.get(&track), Some(&17));
+                assert!(!z.said("paused"), "nobody would go on");
+                let moves = |b: &Vec<u8>| matches!(b[0], 0xA0 | 0xA1 | 0xB0);
+                assert!(!z.sent.iter().any(moves), "{:X?}", z.sent);
+            }
+        }
+        // back at home there is nothing to ask about
+        z.send(17, 7, &[6]);
+        z.arrives(17, 6);
+        z.restart();
+        assert!(z.offered().is_empty());
+        // and the one who stood elsewhere has been taken away
+        z.send(17, 6, &[7]);
+        z.arrives(17, 7);
+        z.s.place_home();
+        z.restart();
+        assert_eq!(
+            z.offered()[0]["problem"],
+            "the sensor does not see it there"
+        );
+        assert!(z.command("restore 17").is_err() && !z.r.automated(17));
+    }
+
+    /// The user has to agree with each of the trains, also when another one was on its way.
+    #[test]
+    fn arrived_before_the_end_among_others() {
+        let mut z = Bench::with(&[11, 17]);
+        z.send(17, 6, &[7]);
+        z.arrives(17, 7);
+        z.command("train 11 1").unwrap();
+        while !z.at(11).contains(&15) {
+            z.run(0.1);
+        }
+        assert_eq!(z.restart(), [11]);
+        assert_eq!(z.offered().len(), 2);
+        z.command("restore 11").unwrap();
+        assert!(!z.r.automated(17) && z.offered().len() == 1);
+        z.command("restore 17").unwrap();
+        assert!(z.parked(17) && z.offered().is_empty());
+        z.command("resume").unwrap();
+        z.run(20.0);
+        z.no_accident();
+    }
+
     /// The shortest way to the neighboring track leads around the return loop.
     #[test]
     fn around_the_loop_to_the_next_track() {

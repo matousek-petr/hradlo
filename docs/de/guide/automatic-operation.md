@@ -150,13 +150,14 @@ ersetzt keine offene Bedienoberfläche, siehe [Sicherungen](safeguards.md).
 
 ## Wo die Züge standen
 
-Während automatische Züge fahren, speichert Hradlo ihre Positionen. Nach dem nächsten Start zeigt es
-Ihnen diese Positionen zusammen mit den Daten der Melder. Führen Sie dann diese Schritte aus:
+Während automatische Züge fahren, speichert Hradlo ihre Positionen. Es speichert auch das Gleis, auf
+das Sie einen Zug gesendet haben. Nach dem nächsten Start zeigt es Ihnen diese Positionen zusammen mit
+den Daten der Melder. Führen Sie dann diese Schritte aus:
 
 1. Vergleichen Sie die Liste mit der Anlage.
 2. Lassen Sie nur die Züge angehakt, die wirklich dort stehen.
 3. Bestätigen Sie die Liste.
-4. Klicken Sie auf „Weiter“. Bis dahin ist der Automatikbetrieb angehalten.
+4. War ein Zug unterwegs, klicken Sie auf „Weiter“. Bis dahin ist der Automatikbetrieb angehalten.
 
 Die Züge fahren dann von ihren Positionen weiter. Bringen Sie einen Zug, den Sie nicht bestätigt
 haben, von Hand auf sein Heimatgleis.

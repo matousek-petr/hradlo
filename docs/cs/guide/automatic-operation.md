@@ -137,13 +137,15 @@ adresu s `/board` na konci. Tabule jen ukazuje odjezdy. Otevřený panel nenahra
 
 ## Kde vlaky stály
 
-Když jezdí automatické vlaky, Hradlo ukládá jejich polohy. Po dalším spuštění vám tyto polohy ukáže
-spolu s údaji ze snímačů. Potom udělejte tyto kroky:
+Když jezdí automatické vlaky, Hradlo ukládá jejich polohy. Uloží i kolej, na kterou jste vlak
+poslali. Po dalším spuštění vám tyto polohy ukáže spolu s údaji ze snímačů. Potom udělejte tyto
+kroky:
 
 1. Porovnejte seznam s kolejištěm.
 2. Zaškrtnuté nechte jen vlaky, které tam opravdu stojí.
 3. Potvrďte seznam.
-4. Klikněte na „Pokračovat“. Do té doby je automatický provoz pozastavený.
+4. Když byl některý vlak na cestě, klikněte na „Pokračovat“. Do té doby je automatický provoz
+   pozastavený.
 
 Vlaky pak pokračují ze svých poloh. Vlak, který jste nepotvrdili, dovezte na jeho výchozí kolej
 ručně.
