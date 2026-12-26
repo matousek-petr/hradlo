@@ -28,6 +28,9 @@ const TURN: usize = 3;
 const TURN_AT_BUFFER: usize = 2;
 /// Shunting is there only for the turn, so it costs much less than elsewhere.
 const TURN_BEHIND_SIGNAL: usize = 1;
+/// A train may turn above a switch only when it has to clear at most this part of the section,
+/// so that some of the track is left in front of it.
+const CLEARANCE: f64 = 0.5;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Journey {
@@ -52,7 +55,8 @@ pub struct Journey {
     #[serde(default)]
     pub functions: Vec<u8>,
     /// The train may go only behind a signal, turn there and come back, see
-    /// `Route::shunting`. Otherwise it goes around.
+    /// `Route::shunting`, or turn just behind a switch and go back over it the other way.
+    /// Otherwise it goes around.
     #[serde(default)]
     pub shunting: bool,
 }
@@ -84,7 +88,20 @@ pub struct Way {
 struct Halt {
     point: usize,
     turns: bool,
+    /// It goes back over a switch that it has just passed, see `Route::clearance`.
+    above_switch: bool,
     wait: f64,
+}
+
+/// How the train goes on after a route.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    No,
+    Usual,
+    /// The section in front of it there is one of those to keep away from.
+    AboveSwitch {
+        blocked: bool,
+    },
 }
 
 /// Obstacles, routes and turns, diverging switches, sections; the least is the best.
@@ -126,52 +143,61 @@ impl Search<'_> {
     }
 
     /// Routes on which the train can go on, and whether it has to turn first.
-    fn next(&self, (route, done): State) -> Vec<(usize, bool)> {
+    fn next(&self, (route, done): State, before: Option<State>) -> Vec<(usize, Turn)> {
         let r = &self.tracks.routes[route];
         let here = done.checked_sub(1).map(|i| &self.points[i]);
+        // the speed of the train is measured on the section before the last one
+        let runs_through = before.is_some_and(|(b, done)| {
+            let b = &self.tracks.routes[b];
+            let stop = done.checked_sub(1).map(|i| &self.points[i]);
+            let stops = stop.is_some_and(|p| p.stands && p.section == b.target);
+            b.end_signal == Some(r.signal) && !stops
+        });
+        let measured = r.part_before_last().is_some() || runs_through;
         let must_turn = here.is_some_and(|p| p.section == r.target && p.turn);
         let all = self.tracks.routes.iter().enumerate();
         all.filter_map(|(i, n)| {
-            if self.moves_switch_under(r, n) {
+            let ahead = r.end_signal == Some(n.signal);
+            if !ahead && n.start != r.target || ahead && must_turn {
                 return None;
             }
-            if r.end_signal == Some(n.signal) {
-                return (!must_turn).then_some((i, false));
+            // nobody knows if the end of the train is clear of a switch in the section
+            // between them, unless its speed is known
+            if r.switches_under(n, self.plan).is_empty() {
+                return Some((i, if ahead { Turn::No } else { Turn::Usual }));
             }
-            (n.start == r.target).then_some((i, true))
+            let clears = r.clearance(n, self.plan).is_some_and(|c| c <= CLEARANCE);
+            if !self.shunting || !clears || !measured {
+                return None;
+            }
+            let ahead = self.tracks.behind_signal(r.end_signal?);
+            let blocked = !ahead.is_disjoint(&self.avoid);
+            Some((i, Turn::AboveSwitch { blocked }))
         })
         .collect()
     }
 
-    /// Would the train that came by one route and goes on by another one need a switch
-    /// moved in the section between them? Nobody knows if its end is clear of it.
-    fn moves_switch_under(&self, came: &Route, next: &Route) -> bool {
-        let here = self.plan.sections[next.start].sensor;
-        let came = came.parts.iter().flat_map(|p| &p.switches);
-        came.into_iter().any(|&(address, position)| {
-            let v = self.plan.switches.iter().find(|v| v.address == address);
-            let moves = || {
-                let mut all = next.parts.iter().flat_map(|p| &p.switches);
-                all.any(|s| *s == (address, !position))
-            };
-            v.is_some_and(|v| here.is_some_and(|s| v.sensors.contains(&s))) && moves()
-        })
-    }
-
     /// Cost of a route, before which the train may have to turn.
-    fn cost(&self, r: &Route, turn: bool, done: usize) -> Cost {
+    fn cost(&self, r: &Route, turn: Turn, done: usize) -> Cost {
         let parts = &r.parts[usize::from(r.approach)..];
         let taken = parts.iter().map(|p| p.section).chain(r.beyond());
         let taken = taken.filter(|s| self.avoid.contains(s));
         let chosen = done > 0 && self.points[done - 1].section == r.start;
         let behind_signal = |x: &Route| x.shunting && x.target == r.start;
+        let blocked = usize::from(turn == Turn::AboveSwitch { blocked: true });
         let turn = match turn {
-            true if self.tracks.routes.iter().any(behind_signal) => TURN_BEHIND_SIGNAL,
-            true if self.plan.sections[r.start].dead_end && !chosen => TURN + TURN_AT_BUFFER,
-            true => TURN,
-            false => 0,
+            Turn::No => 0,
+            Turn::AboveSwitch { .. } => TURN_BEHIND_SIGNAL,
+            _ if self.tracks.routes.iter().any(behind_signal) => TURN_BEHIND_SIGNAL,
+            _ if self.plan.sections[r.start].dead_end && !chosen => TURN + TURN_AT_BUFFER,
+            Turn::Usual => TURN,
         };
-        (taken.count(), 1 + turn, r.diverging(), r.parts.len())
+        (
+            taken.count() + blocked,
+            1 + turn,
+            r.diverging(),
+            r.parts.len(),
+        )
     }
 
     /// The best way, or how many points can be reached.
@@ -202,7 +228,7 @@ impl Search<'_> {
                 Side::Right => !left,
             };
             if r.start == self.from && side {
-                add(&mut heap, Cost::default(), i, false, 0, None);
+                add(&mut heap, Cost::default(), i, Turn::No, 0, None);
             }
         }
         while let Some(Reverse((cost, state, from))) = heap.pop() {
@@ -219,7 +245,7 @@ impl Search<'_> {
                 way.reverse();
                 return Ok(way);
             }
-            for (i, turn) in self.next(state) {
+            for (i, turn) in self.next(state, from) {
                 add(&mut heap, cost, i, turn, state.1, Some(state));
             }
         }
@@ -380,7 +406,8 @@ impl Journey {
         let (mut added, mut before) = (0, 0);
         for (i, pair) in states.windows(2).enumerate() {
             let (r, done) = (&tracks.routes[pair[0].0], pair[0].1);
-            let turns = r.end_signal != Some(tracks.routes[pair[1].0].signal);
+            let next = &tracks.routes[pair[1].0];
+            let turns = r.end_signal != Some(next.signal);
             // it waits only when it gets there for the first time
             let new = (done > before).then(|| &self.points[done + added - 1]);
             let wait = new.and_then(|p| p.wait);
@@ -401,6 +428,7 @@ impl Journey {
             way.halts[i] = Some(Halt {
                 point: done + added - 1,
                 turns,
+                above_switch: r.clearance(next, plan).is_some(),
                 wait: wait.unwrap_or_default(),
             });
         }
@@ -456,12 +484,7 @@ impl Journey {
             let r = &tracks.routes[route];
             let from = nodes.len() - 1;
             let to = if i + 1 == count { 0 } else { nodes.len() };
-            nodes[from].moves = vec![Move {
-                route,
-                forward,
-                to,
-                sections: Move::sections_of(r),
-            }];
+            nodes[from].moves = vec![Move::new(route, r, forward, to)];
             let halt = way.halts[i].as_ref();
             if let Some(h) = halt {
                 let p = &self.points[h.point];
@@ -479,7 +502,7 @@ impl Journey {
             // from here it may go the other way
             forward ^= halt.is_some_and(|h| h.turns);
         }
-        (train, Trip { nodes })
+        (train, Trip::from_nodes(nodes, plan, tracks))
     }
 }
 
@@ -489,11 +512,13 @@ impl Way {
         plan.signals[tracks.routes[self.routes[0]].signal].left
     }
 
-    /// Points to which the train comes only by shunting, to turn there behind a signal.
+    /// Points to which the train comes only by shunting, to turn there behind a signal or
+    /// behind a switch.
     pub fn shunted(&self, points: usize, tracks: &Tracks) -> Vec<bool> {
         let mut out = vec![false; points];
         for (&r, halt) in self.routes.iter().zip(&self.halts) {
-            if tracks.routes[r].shunting {
+            let above_switch = halt.as_ref().is_some_and(|h| h.above_switch);
+            if tracks.routes[r].shunting || above_switch {
                 // only the destination has no halt
                 out[halt.as_ref().map_or(points - 1, |h| h.point)] = true;
             }

@@ -456,6 +456,7 @@ mod tests {
                 forward: true,
                 to: (i + 1) % n,
                 sections: ways[i].iter().copied().collect(),
+                beyond: BTreeSet::new(),
             }],
             distance: (n - i) % n,
         };

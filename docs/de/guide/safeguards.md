@@ -16,6 +16,8 @@ Diese Sicherungen gelten auch:
 - Stop kommt vor allen anderen wartenden Befehlen. Es beendet auch alle [Regeln](rules.md).
 - Gekuppelte Loks halten gemeinsam an. Das gilt auch, wenn die Zentrale eine davon verliert oder ein
   anderer Fahrregler eine davon anhält.
+- Im Automatikbetrieb hält ein Zug an, wenn ihn die Melder vor dem Ende seiner Fahrstraße verlieren.
+  Hradlo nennt dann den Melder, den Sie prüfen sollen.
 - Nach dem Start bewegt sich kein Zug von selbst. Bestätigen Sie zuerst die gespeicherten
   Positionen. Setzen Sie dann den Automatikbetrieb fort.
 - Schweigt eine LocoNet-Zentrale 4 s lang, sendet Hradlo ihr eine Frage. Ohne Antwort gilt die

@@ -50,6 +50,9 @@ kolej má čas od vjezdu do zastavení. Když vlak zastavil moc brzy nebo pozdě
 nebo „dřív“. Každé kliknutí změní tento čas o půl sekundy. Když vlak nemůže jízdní řád projet,
 Hradlo to hned ohlásí.
 
+Pro posun v jízdním řádu přidejte zastávku za výhybkami a nastavte jí čekání 0. Vlak tam změní směr.
+Když ho mění hned za výhybkou, musí být volný i úsek za touto zastávkou.
+
 Plánek zvýrazní celou jízdu. Malý vlak ji projíždí rychleji než ve skutečnosti. Dokud je jízdní řád
 otevřený, plánek neukazuje obsazené koleje a postavené cesty. Na jízdní řád nemají vliv.
 

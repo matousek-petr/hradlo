@@ -55,6 +55,10 @@ track has a time from the entry to the stop. If a train stopped too early or too
 or "sooner". Each click changes this time by half a second. If a train cannot do the timetable,
 Hradlo tells you immediately.
 
+For shunting in a timetable, add a stop behind the switches and set its waiting time to 0. The train
+changes its direction there. If it changes its direction immediately behind a switch, the section
+after this stop must be free.
+
 The plan highlights the full ride. A small train shows the ride faster than in reality. While the
 timetable is open, the plan does not show occupied tracks and set routes. They have no effect on the
 timetable.

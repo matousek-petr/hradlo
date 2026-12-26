@@ -11,6 +11,7 @@
 
 use crate::lang::pick;
 use crate::tr;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ use crate::signals::{Aspect, Limit, Next};
 
 /// Trains briefly lose contact, so a section counts as free only after this.
 const SETTLE: Duration = Duration::from_secs(4);
+/// A train that nobody has seen for so long in front of the end of its route stops. Most bad
+/// contacts are shorter, and after a longer one it just goes on.
+const OUT_OF_SIGHT: Duration = Duration::from_millis(1500);
 /// Detectors are not trusted for this long after track power returns.
 const POWER_SETTLE: Duration = Duration::from_secs(3);
 /// Gap between switches of a route, so their drives do not all draw current at once.
@@ -61,6 +65,9 @@ pub(super) struct Lock {
     why: String,
     index: usize,
     route: Arc<Route>,
+    /// Sections beyond the end of the route that the train could reach, see `Move::beyond`.
+    /// The route lasts until the train stands and they are given back.
+    pub(super) beyond: BTreeSet<usize>,
     pub(super) phase: Phase,
     parts: Vec<PartState>,
     since: Instant,
@@ -90,7 +97,7 @@ impl Lock {
     /// The train could reach the section if it stopped too late behind the signal.
     fn guards(&self, section: usize) -> bool {
         let coming = self.parts.last().is_some_and(|p| !p.released);
-        coming && self.route.beyond().any(|s| s == section)
+        coming && (self.beyond.contains(&section) || self.route.beyond().any(|s| s == section))
     }
 
     fn holds_section(&self, section: usize) -> bool {
@@ -117,6 +124,8 @@ pub(super) struct RouteState {
     pub section: usize,
     /// The section where it goes next.
     pub next: usize,
+    /// How many parts of the route are still in front of it.
+    pub ahead: usize,
     /// It has reached the last one.
     pub arrived: bool,
 }
@@ -438,6 +447,7 @@ impl Controller {
             why: String::new(),
             index,
             route,
+            beyond: BTreeSet::new(),
             phase: Phase::Setting,
             parts: c
                 .blind
@@ -453,6 +463,13 @@ impl Controller {
             target_occupied: c.target_occupied,
         });
         id
+    }
+
+    /// Nobody else gets there until the train stands at the end of its route.
+    pub(super) fn reserve(&mut self, id: u16, beyond: &BTreeSet<usize>) {
+        if let Some(l) = self.locks.iter_mut().find(|l| l.id == id) {
+            l.beyond.clone_from(beyond);
+        }
     }
 
     pub(super) fn set_switches(&mut self, now: Instant, switches: Vec<(u16, bool)>) {
@@ -504,6 +521,7 @@ impl Controller {
             clear_signal: false,
             target_occupied: false,
             route: route.clone(),
+            beyond: BTreeSet::new(),
         };
         // sections without a sensor depend on the next ones, so repeat it
         for _ in 0..l.parts.len() {
@@ -840,7 +858,8 @@ impl Controller {
         }
 
         self.release_passed(now, l);
-        !(l.parts[last].visited && l.parts[..last].iter().all(|p| p.released))
+        let passed = l.parts[last].visited && l.parts[..last].iter().all(|p| p.released);
+        !passed || !l.beyond.is_empty()
     }
 
     /// Releases sections that the whole train has left.
@@ -961,15 +980,47 @@ impl Controller {
         let last = l.parts.len() - 1;
         let current = (l.first()..=last).rev().find(|&i| l.parts[i].visited);
         let section = |i: usize| l.route.parts[i].section;
+        let next = current.map_or(l.first(), |i| i + 1);
         Some(RouteState {
             phase: l.phase,
             why: l.why.clone(),
             visited: current.map_or(0, |i| i + 1 - l.first()),
             current: current.unwrap_or(l.first()),
             section: section(current.unwrap_or(l.first())),
-            next: section(current.map_or(l.first(), |i| (i + 1).min(last))),
+            next: section(next.min(last)),
+            ahead: last + 1 - next,
             arrived: l.parts[last].visited,
         })
+    }
+
+    /// The section where the train on the route was seen last, if it has left it and the
+    /// next one does not report it. True = it has surely left, it was no bad contact.
+    pub(super) fn out_of_sight(&self, now: Instant, id: u16) -> Option<(usize, bool)> {
+        let l = self.locks.iter().find(|l| l.id == id)?;
+        let mut parts = (l.first()..l.parts.len()).rev();
+        let current = parts.find(|&i| l.parts[i].visited);
+        let next = current.map_or(l.first(), |i| i + 1);
+        if l.parts.get(next)?.blind {
+            return None;
+        }
+        let seen = current.map_or(l.route.start, |i| l.route.parts[i].section);
+        let sensor = self.sensor(seen)?;
+        // it was there on this route, not only before
+        let left = self.cleared.get(&sensor).filter(|t| **t >= l.since)?;
+        let gone = now.saturating_duration_since(*left) >= OUT_OF_SIGHT && !self.occupied(seen);
+        gone.then(|| (seen, self.not_free(now, sensor).is_none()))
+    }
+
+    /// The train has come to the end of its route, although the sensor there is silent.
+    pub(super) fn reached_unseen(&mut self, now: Instant, id: u16) {
+        let Some(l) = self.locks.iter_mut().find(|l| l.id == id) else {
+            return;
+        };
+        let first = l.first();
+        l.parts[first..].iter_mut().for_each(|p| p.visited = true);
+        l.phase = Phase::Passing;
+        let signal = l.route.signal;
+        self.show_signal(now, signal, Aspect::Stop);
     }
 
     /// Name of the route set over the section.

@@ -15,6 +15,8 @@ Platí také tyto pojistky:
 - Stop má přednost před všemi čekajícími povely. Ukončí také všechna [pravidla](rules.md).
 - Spřažené lokomotivy zastaví společně. Platí to, i když centrála jednu z nich ztratí nebo ji
   zastaví jiný ovladač.
+- Když vlak v automatickém provozu zmizí snímačům před koncem své cesty, zastaví. Hradlo pak napíše,
+  který snímač máte zkontrolovat.
 - Po spuštění se žádný vlak nerozjede sám. Nejdřív potvrďte uložené polohy. Potom pokračujte v
   automatickém provozu.
 - Když centrála LocoNet 4 s mlčí, Hradlo jí pošle dotaz. Bez odpovědi se spojení asi po 12 s počítá

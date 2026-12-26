@@ -16,6 +16,8 @@ These safeguards also apply:
 - Stop goes before all other commands that wait. It also ends all [rules](rules.md).
 - Coupled locomotives stop together. This applies also if the command station loses one of them or a
   different throttle stops one of them.
+- In automatic operation, a train stops if the sensors lose it before the end of its route. Hradlo
+  then tells you which sensor to examine.
 - After the start, no train moves automatically. First, confirm the saved positions. Then continue
   automatic operation.
 - If a LocoNet command station is silent for 4 s, Hradlo sends a question. If there is no answer,

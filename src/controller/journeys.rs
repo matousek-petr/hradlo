@@ -537,6 +537,8 @@ mod tests {
     use super::*;
     use crate::journey::Point;
     use crate::plan::{Plan, Side, Stop, StopTrack};
+    use crate::routes::Tracks;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     fn journey(address: u16, from: u16, points: &[u16]) -> Journey {
         let points = points.iter().map(|&sensor| Point {
@@ -805,17 +807,32 @@ mod tests {
             let stands = z.r.throttles.get(&address).is_some_and(|t| t.speed == 0);
             if stands && !turned && z.at(address).contains(&behind) {
                 z.run(1.0);
-                assert_eq!(z.at(address), [behind], "{address} stands on the switches");
+                let mut at = z.at(address);
+                // without real lengths or with a long train it may have to go a bit further
+                let measured = plan.sections.iter().any(|s| s.length.is_some());
+                at.retain(|&s| whole && measured || (behind, s) != (17, 14));
+                assert_eq!(at, [behind], "{address} stands on the switches");
                 turned = true;
             }
-            if turned && !whole && !z.at(address).contains(&behind) {
+            // not every train fits on the track next to the switch
+            let at = z.at(address);
+            if turned && !whole && (!at.contains(&behind) || behind == 17 && at.contains(&to)) {
                 return (z.t - start).as_secs_f64();
             }
             assert!((z.t - start).as_secs() < 240, "{}", z.r.automation_json());
         }
         assert!(turned, "{address} has not turned behind the signal");
+        // the simulator tells when a switch moves under a train
+        assert!(z.s.notices.is_empty(), "{:?}", z.s.notices);
         let time = (z.t - start).as_secs_f64();
         z.arrives(address, to);
+        while behind == 17 && z.at(address).contains(&behind) {
+            // its stopping time on this track is only a guess
+            z.command(&format!("move-up {address}")).unwrap();
+            z.run(0.5);
+            z.arrives(address, to);
+        }
+        z.run(6.0);
         // it still faces the same way, and everything behind it is free
         let track = z.r.plan.section_with(to).unwrap();
         assert_eq!(z.r.faces_left(address, track), faces_left);
@@ -858,6 +875,132 @@ mod tests {
         });
     }
 
+    /// Trains that turn on the line above a switch and go back over it the other way.
+    fn turning_above_a_switch(plan: &Plan, address: u16, whole: bool) {
+        let time = shunted(plan, address, [21, 39], Side::Left, whole);
+        assert!(time < 120.0, "{time}");
+    }
+
+    #[test]
+    fn shunting_above_a_switch() {
+        turning_above_a_switch(&Plan::test(), 16, true);
+        turning_above_a_switch(&Plan::measured(), 9, true);
+    }
+
+    #[test]
+    #[ignore = "long"]
+    fn shunting_of_all_trains_above_a_switch() {
+        for plan in [Plan::test(), Plan::measured()] {
+            std::thread::scope(|scope| {
+                for t in &plan.trains {
+                    let plan = &plan;
+                    scope.spawn(move || turning_above_a_switch(plan, t.address, false));
+                }
+            });
+        }
+    }
+
+    /// By a timetable, however the user has chosen the stopping time.
+    #[test]
+    fn shunting_above_a_switch_in_a_timetable() {
+        let run = |plan: &Plan, seconds: f64| {
+            let mut plan = plan.clone();
+            let t = plan.trains.iter_mut().find(|t| t.address == 9).unwrap();
+            let stop = |sensor, time, departure, wait| Stop {
+                tracks: vec![StopTrack { sensor, time }],
+                departure,
+                wait,
+                departs: None,
+            };
+            t.stops = vec![
+                stop(21, 4.0, Side::Left, 10.0),
+                stop(17, seconds, Side::Right, 0.0),
+                stop(39, 5.0, Side::Left, 10.0),
+                stop(17, 9.0, Side::Right, 0.0),
+            ];
+            let mut z = Bench::standing(plan, 9, 21);
+            z.command("train 9 1").unwrap();
+            let (mut there, mut back) = (false, false);
+            for _ in 0..2400 {
+                z.run(0.1);
+                z.no_accident();
+                assert!(z.s.notices.is_empty(), "{seconds} s: {:?}", z.s.notices);
+                assert!(!z.said("Fault"), "{seconds} s: {:#?}", z.r.notices);
+                let at = z.at(9);
+                there |= at == [39];
+                back |= there && at == [21];
+                let known = [21, 20, 17, 39, 14];
+                assert!(at.iter().all(|s| known.contains(s)), "{at:?}");
+            }
+            assert!(there && back, "{seconds} s: {}", z.r.automation_json());
+        };
+        std::thread::scope(|scope| {
+            for seconds in [0.0, 1.0, 4.0, 8.0, 12.0, 20.0] {
+                scope.spawn(move || run(&Plan::measured(), seconds));
+                scope.spawn(move || run(&Plan::test(), seconds));
+            }
+        });
+    }
+
+    /// The section in front of the place where it turns has to be free, because the train may
+    /// get there. Nobody else is let in until it stands.
+    #[test]
+    fn turning_above_a_switch_waits() {
+        let mut z = Bench::standing(Plan::measured(), 9, 21);
+        z.sensor(14, true);
+        let mut j = journey(9, 21, &[39]);
+        (j.departure, j.faces_left) = (Side::Left, Some(z.s.faces_left(9)));
+        // it goes around it, unless somebody has come there only after the way was chosen
+        let answer = z.check(&j);
+        assert_eq!(answer["shunted"], serde_json::json!([false, false]));
+        j.avoid = Some(vec![]);
+        z.send_journey(&j).unwrap();
+        z.run(20.0);
+        assert_eq!(z.at(9), [21], "{}", z.r.automation_json());
+        z.sensor(14, false);
+        let next = z.r.plan.section_with(14).unwrap();
+        let into = |r: &&crate::routes::Route| r.parts.iter().any(|p| p.section == next);
+        let into = z.r.tracks.routes.iter().find(into).unwrap().clone();
+        let mut kept = false;
+        while !z.parked(9) {
+            z.run(0.2);
+            z.no_accident();
+            if z.at(9) == [17] && z.r.throttles[&9].speed > 0 && !kept {
+                kept = z.r.check(z.t, &into, None).is_err();
+                assert!(kept);
+            }
+        }
+        assert!(kept);
+        z.run(6.0);
+        assert!(z.r.locks.is_empty(), "{}", z.r.automation_json());
+    }
+
+    /// Stop while the train is on its way to the turn: nobody knows how far it got, so it
+    /// takes its time again or gives up, but no switch moves under it.
+    #[test]
+    fn stops_while_turning_above_a_switch() {
+        for after in [4.0, 7.0, 10.0, 13.0, 15.0, 16.0, 17.0, 18.0, 20.0, 23.0] {
+            let mut z = Bench::standing(Plan::measured(), 9, 21);
+            let mut j = journey(9, 21, &[39]);
+            (j.departure, j.faces_left) = (Side::Left, Some(z.s.faces_left(9)));
+            z.send_journey(&j).unwrap();
+            z.run(after);
+            z.command("pause").unwrap();
+            z.run(20.0);
+            z.command("resume").unwrap();
+            for _ in 0..1200 {
+                z.run(0.1);
+                assert!(z.s.notices.is_empty(), "{after} s: {:?}", z.s.notices);
+            }
+            let gave_up = z.said("it can not turn on");
+            assert!(
+                z.at(9).contains(&39) || gave_up,
+                "{after} s: {:#?}",
+                z.r.notices
+            );
+        }
+    }
+
     /// A timetable may shunt as well: a stop without waiting on the section of the line.
     #[test]
     fn shunting_in_a_timetable() {
@@ -889,6 +1032,222 @@ mod tests {
             assert!(at.iter().all(|s| [3, 7, 15, 16, 30].contains(s)), "{at:?}");
         }
         assert!(there && back, "{}", z.r.automation_json());
+    }
+
+    /// The train must not run past a signal at stop only because the section in front of it
+    /// is silent. It stops there and goes on when it gets the route.
+    #[test]
+    fn silent_section_in_front_of_a_signal() {
+        for (plan, blocked) in [
+            (Plan::test(), false),
+            (Plan::test(), true),
+            (Plan::measured(), false),
+            (Plan::measured(), true),
+        ] {
+            let mut z = Bench::standing(plan, 11, 11);
+            z.dead = Some(29);
+            let mut j = journey(11, 11, &[5]);
+            j.departure = Side::Right;
+            z.send_journey(&j).unwrap();
+            let throat = z.r.plan.section_with(15).unwrap();
+            let line = z.r.plan.section_with(31).unwrap();
+            let (mut stood, mut entered) = (0.0, false);
+            while !z.parked(11) {
+                if blocked && z.at(11) == [31] {
+                    // another train has the throat of the station for a while
+                    z.r.auto.owners.insert(throat, 99);
+                }
+                z.run(0.1);
+                let at = z.at(11);
+                assert!(!at.contains(&15) || !z.r.auto.owners.contains_key(&throat));
+                entered |= at.contains(&15);
+                if at == [29] && z.r.throttles[&11].speed == 0 {
+                    stood += 0.1;
+                    // nobody can tell yet whether it has left the line
+                    let owner = z.r.auto.owners.get(&line);
+                    assert!(owner == Some(&11) || z.r.route_over(line).is_some());
+                }
+                if stood > 30.0 && z.r.auto.owners.get(&throat) == Some(&99) {
+                    z.r.auto.owners.remove(&throat);
+                }
+                assert!(stood < 60.0, "{}", z.r.automation_json());
+            }
+            assert!(z.said("does not report it"), "{:#?}", z.r.notices);
+            assert!(!z.said("Fault"), "{:#?}", z.r.notices);
+            assert!(entered && (stood > 30.0) == blocked, "{stood}");
+            assert!(z.s.notices.is_empty(), "{:?}", z.s.notices);
+            z.dead = None;
+            z.arrives(11, 5);
+            assert_eq!(z.r.auto.owners.len(), 1, "{:?}", z.r.auto.owners);
+        }
+    }
+
+    /// Track 1 of the station is silent: the train does not run through it.
+    #[test]
+    fn silent_destination() {
+        for plan in [Plan::test(), Plan::measured()] {
+            let mut z = Bench::standing(plan, 11, 11);
+            z.dead = Some(5);
+            let mut j = journey(11, 11, &[5]);
+            j.departure = Side::Right;
+            z.send_journey(&j).unwrap();
+            for _ in 0..1800 {
+                z.run(0.1);
+                let at = z.at(11);
+                assert!(
+                    at.iter().all(|s| [11, 1, 31, 29, 15, 5].contains(s)),
+                    "{at:?}"
+                );
+            }
+            assert_eq!(z.at(11), [5]);
+            assert!(
+                z.said("does not report it") && z.said("Fault"),
+                "{:#?}",
+                z.r.notices
+            );
+        }
+    }
+
+    /// Journeys between all tracks where a train may stand, on both sides, in several threads.
+    /// The closure gets the sections of the way and whether it ends behind a signal.
+    fn every_journey(plan: &Plan, ride: impl Fn(Bench, &Journey, &[u16], bool) + Sync) {
+        let address = plan.locomotives[0].address;
+        let mut ends: Vec<u16> = Tracks::new(plan)
+            .routes
+            .iter()
+            .filter_map(|r| plan.sections[r.start].sensor)
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
+        std::thread::scope(|scope| {
+            for part in 0..4 {
+                let (ends, ride) = (&ends, &ride);
+                scope.spawn(move || {
+                    for &from in ends.iter().skip(part).step_by(4) {
+                        for (to, side) in ends
+                            .iter()
+                            .flat_map(|&to| [(to, Side::Left), (to, Side::Right)])
+                        {
+                            let mut z = Bench::standing(plan.clone(), address, from);
+                            let mut j = journey(address, from, &[to]);
+                            (j.departure, j.faces_left) = (side, Some(z.s.faces_left(address)));
+                            if from == to || z.send_journey(&j).is_err() {
+                                continue;
+                            }
+                            let answer = z.check(&j);
+                            let way: Vec<u16> = answer["sections"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter_map(|s| plan.sections[s.as_u64().unwrap() as usize].sensor)
+                                .collect();
+                            let shunts = answer["shunted"].as_array().unwrap();
+                            ride(z, &j, &way, shunts.last() == Some(&true.into()));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// On another layout with short tracks: the train does not get beyond the end of its way
+    /// when the sensor there is silent. Only behind a signal the next section, which is
+    /// reserved for it, has to tell.
+    #[test]
+    fn silent_destination_everywhere() {
+        let plan = crate::profiles::example();
+        let rides = AtomicUsize::new(0);
+        every_journey(&plan, |mut z, j, way, behind| {
+            let to = j.points[0].sensor;
+            if plan.sections[plan.section_with(to).unwrap()].dead_end {
+                return;
+            }
+            z.dead = Some(to);
+            for _ in 0..3000 {
+                z.run(0.1);
+                let at = z.at(j.address);
+                let out = at.iter().filter(|s| **s != j.from && !way.contains(s));
+                assert!(out.count() <= behind.into(), "{j:?} {at:?}");
+                if z.said("Fault") {
+                    break;
+                }
+            }
+            let told = ["does not report it", "did not notice the train"];
+            assert!(
+                z.said(told[usize::from(behind)]),
+                "{j:?} {:#?}",
+                z.r.notices
+            );
+            assert!(z.s.notices.is_empty(), "{j:?} {:?}", z.s.notices);
+            rides.fetch_add(1, Relaxed);
+        });
+        assert!(rides.into_inner() > 100);
+    }
+
+    /// Bad contact in any section of the way holds the train up at most for a moment.
+    #[test]
+    fn bad_contact_everywhere() {
+        let plan = crate::profiles::example();
+        let stops = AtomicUsize::new(0);
+        every_journey(&plan, |mut z, j, _, _| {
+            let mut before = vec![];
+            for _ in 0..3000 {
+                z.run(0.1);
+                let at = z.at(j.address);
+                if at.len() == 1 && at != before && !z.parked(j.address) {
+                    z.dead = Some(at[0]);
+                    z.sensor(at[0], false);
+                    z.run(2.5);
+                    let stands = z.r.throttles.get(&j.address).is_some_and(|t| t.speed == 0);
+                    stops.fetch_add(stands.into(), Relaxed);
+                    z.dead = None;
+                    let still = z.at(j.address).contains(&at[0]);
+                    z.sensor(at[0], still);
+                }
+                before = at;
+                if z.parked(j.address) {
+                    break;
+                }
+            }
+            assert!(z.parked(j.address), "{j:?} {:#?}", z.r.notices);
+            assert!(!z.said("Fault"), "{j:?} {:#?}", z.r.notices);
+            assert!(!z.said("does not report it"), "{j:?} {:#?}", z.r.notices);
+            assert!(z.s.notices.is_empty(), "{j:?} {:?}", z.s.notices);
+        });
+        assert!(stops.into_inner() > 20);
+    }
+
+    /// The section where a train turns is silent, so it goes on to the next one, which has
+    /// to be free, and comes back from there.
+    #[test]
+    fn silent_section_behind_the_signal() {
+        for plan in [Plan::test(), Plan::measured()] {
+            let mut z = Bench::standing(plan, 16, 7);
+            z.dead = Some(29);
+            let mut j = journey(16, 7, &[5]);
+            (j.departure, j.faces_left) = (Side::Left, Some(z.s.faces_left(16)));
+            let answer = z.check(&j);
+            assert_eq!(answer["journey"]["points"][0]["sensor"], 29, "{answer}");
+            z.send_journey(&j).unwrap();
+            let line = z.r.plan.section_with(31).unwrap();
+            let mut over = 0.0;
+            while !z.parked(16) {
+                z.run(0.1);
+                let at = z.at(16);
+                assert!(at.iter().all(|s| [7, 15, 29, 31, 5].contains(s)), "{at:?}");
+                if at.contains(&31) {
+                    over += 0.1;
+                    assert!(z.r.auto.owners.get(&line) == Some(&16) || over < 2.0);
+                }
+                assert!(over < 60.0, "{}", z.r.automation_json());
+            }
+            assert!(over > 0.0, "it was seen only there");
+            assert!(!z.said("Fault"), "{:#?}", z.r.notices);
+            assert!(z.s.notices.is_empty(), "{:?}", z.s.notices);
+            z.dead = None;
+            z.arrives(16, 5);
+            assert_eq!(z.r.auto.owners.len(), 1, "{:?}", z.r.auto.owners);
+        }
     }
 
     /// Closed while the train is shunting: it finishes after the start.

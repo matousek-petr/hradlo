@@ -117,6 +117,9 @@ pub struct State {
     pub last_error: Option<String>,
     pub version: Option<String>,
     pub power: Option<bool>,
+    /// The command station has reported that it turned the power off, for example after a
+    /// short circuit. Its slots may go on claiming that the tracks have it.
+    cut: bool,
     /// An emergency stop holds the trains, although the tracks have power.
     pub halted: bool,
     pub sensors: BTreeMap<u16, Sensor>,
@@ -203,7 +206,7 @@ impl State {
                 self.connected = false;
                 self.last_error = Some(reason.clone());
                 // We do not know what happened without us; the statistics stay
-                self.power = None;
+                (self.power, self.cut) = (None, false);
                 self.slots.clear();
                 self.switches.clear();
                 for s in self.sensors.values_mut() {
@@ -250,7 +253,10 @@ impl State {
                         // slots carry the track power state too, but in the result
                         // of programming it can not be trusted
                         if b[0] == 0xE7 && b.len() == 14 && b[2] != PROGRAMMER && !self.bridged {
-                            self.power = Some(b[7] & 1 != 0);
+                            let on = b[7] & 1 != 0;
+                            if !(on && self.cut) {
+                                self.power = Some(on);
+                            }
                             // it ends only with a message, not every station tells here
                             self.halted |= b[7] & 2 == 0;
                         }
@@ -269,7 +275,9 @@ impl State {
 
     fn apply(&mut self, time: SystemTime, z: &Message) {
         match *z {
-            Message::Power(n) => (self.power, self.halted) = (Some(n), false),
+            Message::Power(n) => {
+                (self.power, self.cut, self.halted) = (Some(n), !n, false);
+            }
             Message::Sensor { address, occupied } => {
                 let delay = self.delays.get(&address).copied().unwrap_or_default();
                 let sensor = self.sensors.entry(address).or_default();
@@ -395,6 +403,34 @@ mod tests {
         ls32(&mut s, 101_000, false);
         assert!(s.settle(v(1000)).is_empty());
         assert_eq!(s.settle(v(3000)).len(), 1);
+    }
+
+    /// Only a message turns the power on again after the station has turned it off.
+    #[test]
+    fn slots_do_not_turn_the_power_on() {
+        let mut s = State::default();
+        let slot = |s: &mut State, trk: u8| {
+            let b = [0xE7, 0x0E, 3, 0x33, 3, 0, 0, trk, 0, 0, 0, 0, 0];
+            let b = crate::encode::with_checksum(&b);
+            let h: Vec<String> = b.iter().map(|x| format!("{x:02X}")).collect();
+            s.handle_event(v(0), &Event::Line(format!("RECEIVE {}", h.join(" "))));
+            s.power
+        };
+        assert_eq!(slot(&mut s, 7), Some(true));
+        assert_eq!(slot(&mut s, 6), Some(false));
+        assert_eq!(slot(&mut s, 7), Some(true));
+        s.handle_event(v(0), &Event::Line("RECEIVE 82 7D".into()));
+        assert_eq!(slot(&mut s, 7), Some(false));
+        s.handle_event(v(0), &Event::Line("RECEIVE 83 7C".into()));
+        assert_eq!(slot(&mut s, 7), Some(true));
+        s.handle_event(v(0), &Event::Line("RECEIVE 82 7D".into()));
+        s.handle_event(v(1), &Event::Disconnected("x".into()));
+        s.handle_event(v(2), &Event::Connected);
+        assert_eq!(
+            slot(&mut s, 7),
+            Some(true),
+            "nobody knows about the message"
+        );
     }
 
     #[test]

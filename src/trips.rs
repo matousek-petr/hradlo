@@ -20,10 +20,23 @@ pub struct Move {
     pub to: usize,
     /// Sections that must not be used by anybody else.
     pub sections: BTreeSet<usize>,
+    /// Those of them that lie beyond the end of the route. The train turns there above
+    /// a switch, so it stops later than elsewhere, see `Route::clearance`.
+    pub beyond: BTreeSet<usize>,
 }
 
 impl Move {
-    pub fn sections_of(route: &Route) -> BTreeSet<usize> {
+    pub fn new(index: usize, route: &Route, forward: bool, to: usize) -> Move {
+        Move {
+            route: index,
+            forward,
+            to,
+            sections: Self::sections_of(route),
+            beyond: BTreeSet::new(),
+        }
+    }
+
+    fn sections_of(route: &Route) -> BTreeSet<usize> {
         let parts = route.parts[usize::from(route.approach)..].iter();
         parts
             .flat_map(|p| std::iter::once(p.section).chain(p.crossings.clone()))
@@ -76,6 +89,26 @@ struct Builder<'a> {
 }
 
 impl Trip {
+    pub fn from_nodes(mut nodes: Vec<Node>, plan: &Plan, tracks: &Tracks) -> Self {
+        for n in 0..nodes.len() {
+            let mut moves = std::mem::take(&mut nodes[n].moves);
+            for m in &mut moves {
+                let (route, place) = (&tracks.routes[m.route], &nodes[m.to]);
+                // the moves of this very node are out, but nobody turns where he has started
+                let backs = place.moves.iter().filter(|b| b.forward != place.forward);
+                let mut backs = backs.map(|b| &tracks.routes[b.route]);
+                let above = place.standing && backs.any(|b| route.clearance(b, plan).is_some());
+                if let Some(signal) = place.signal.filter(|_| above) {
+                    m.beyond = tracks.behind_signal(signal);
+                    m.beyond.retain(|s| !m.sections.contains(s));
+                    m.sections.extend(&m.beyond);
+                }
+            }
+            nodes[n].moves = moves;
+        }
+        Trip { nodes }
+    }
+
     /// Err = what is wrong with the timetable, for the user.
     pub fn new(train: &Train, plan: &Plan, tracks: &Tracks) -> Result<Self, String> {
         train.validate()?;
@@ -119,6 +152,13 @@ impl Trip {
         }
         b.check()?;
         Ok(b.finish())
+    }
+
+    /// Moves that end at the node, and the nodes where they start.
+    pub fn moves_to(&self, node: usize) -> impl Iterator<Item = (usize, &Move)> {
+        let all = self.nodes.iter().enumerate();
+        all.flat_map(|(i, n)| n.moves.iter().map(move |m| (i, m)))
+            .filter(move |(_, m)| m.to == node)
     }
 
     /// One round by the preferred ways: moves and the stops where they end.
@@ -225,14 +265,23 @@ impl Builder<'_> {
                 Side::Left => pick(" to the left", " doleva", " nach links"),
                 Side::Right => pick(" to the right", " doprava", " nach rechts"),
             };
+            let turn = self.turning_place(&ways, &goals);
             let goals: Vec<String> = goals.iter().map(|&g| self.plan.section_name(g)).collect();
-            return Err(tr!(
+            let why = tr!(
                 "there is no way without a stop from track {}{side} to {}",
                 "z koleje {}{side} se bez zastavení nedá dojet na {}",
                 "von Gleis {}{side} führt kein Weg ohne Halt nach {}",
                 self.plan.section_name(node.section),
                 goals.join(", ")
-            ));
+            );
+            return Err(match turn.map(|s| self.plan.section_name(s)) {
+                None => why,
+                Some(turn) => tr!(
+                    "{why}. The train can turn on {turn}: add a stop there that waits 0 s",
+                    "{why}. Vlak se může otočit na {turn}: přidejte tam zastávku s čekáním 0 s",
+                    "{why}. Der Zug kann auf {turn} wenden: Fügen Sie dort einen Halt mit 0 s Wartezeit ein"
+                ),
+            });
         }
         // from the goals back to the start
         let mut place = 0;
@@ -259,18 +308,25 @@ impl Builder<'_> {
                     0 => n,
                     f => self.node(node.stop, false, &ways[f]),
                 };
-                let m = Move {
-                    route,
-                    forward: way.forward,
-                    to,
-                    sections: Move::sections_of(&self.tracks.routes[route]),
-                };
+                let m = Move::new(route, &self.tracks.routes[route], way.forward, to);
                 if !self.nodes[from].moves.contains(&m) {
                     self.nodes[from].moves.push(m);
                 }
             }
         }
         Ok(())
+    }
+
+    /// The first place on the ways from which the train gets to the goals when it turns.
+    fn turning_place(&self, ways: &[Way], goals: &[usize]) -> Option<usize> {
+        let back = |w: &&Way| {
+            let mut all = self.tracks.routes.iter();
+            all.any(|r| {
+                let turns = r.start == w.section && Some(r.signal) != w.signal;
+                turns && goals.contains(&r.target)
+            })
+        };
+        ways[1..].iter().find(back).map(|w| w.section)
     }
 
     /// Finds or adds a node.
@@ -361,7 +417,7 @@ impl Builder<'_> {
                 }
             }
             if !changed {
-                return Trip { nodes: self.nodes };
+                return Trip::from_nodes(self.nodes, self.plan, self.tracks);
             }
         }
     }
@@ -560,5 +616,31 @@ mod tests {
         train.stops.extend(train.stops.clone());
         let e = Trip::new(&train, &p, &t);
         assert_eq!(e.map(|t| t.nodes.len()), Ok(4));
+    }
+
+    /// The way back leads over the switch that the train has just passed, so it has to turn on
+    /// the line. The section beyond is then kept free.
+    #[test]
+    fn turning_above_a_switch() {
+        let p = Plan::test();
+        let t = Tracks::new(&p);
+        let stop = |sensor, departure| Stop {
+            tracks: vec![StopTrack { sensor, time: 3.0 }],
+            departure,
+            wait: 0.0,
+            departs: None,
+        };
+        let mut train = p.trains[0].clone();
+        train.stops = vec![stop(21, Side::Left), stop(39, Side::Left)];
+        let e = Trip::new(&train, &p, &t).unwrap_err();
+        let turn = p.section_name(p.section_with(17).unwrap());
+        assert!(e.contains(&format!("can turn on {turn}")), "{e}");
+        train.stops.insert(1, stop(17, Side::Right));
+        train.stops.push(stop(17, Side::Right));
+        let trip = Trip::new(&train, &p, &t).unwrap();
+        let next = p.section_with(14).unwrap();
+        let moves = trip.nodes.iter().flat_map(|n| &n.moves);
+        let kept = moves.filter(|m| m.beyond.contains(&next)).count();
+        assert_eq!(kept, 2, "{trip:?}");
     }
 }

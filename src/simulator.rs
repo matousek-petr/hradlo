@@ -200,6 +200,9 @@ pub struct World {
     wakes: Option<f64>,
     /// After an emergency stop.
     halted: bool,
+    /// Slots go on claiming that the tracks have power, although a short circuit has
+    /// turned it off. Real command stations do so.
+    short: bool,
     time: f64,
     /// Decoders by the address with which their locomotive came; it stays the same even
     /// when the decoder gets another address.
@@ -287,6 +290,7 @@ impl World {
             detectors: Detectors::Answer,
             wakes: None,
             halted: false,
+            short: false,
             time: 0.0,
             decoders: [(NEW_DECODER, new_decoder(3))]
                 .into_iter()
@@ -785,6 +789,13 @@ impl World {
         answer(1)
     }
 
+    /// The command station turns the power off by itself. Returns its message.
+    #[cfg(test)]
+    pub fn short_circuit(&mut self) -> Vec<u8> {
+        (self.power, self.short) = (false, true);
+        crate::encode::power(false)
+    }
+
     pub fn occupied(&self) -> BTreeSet<u16> {
         let all = self.trains.iter().flat_map(|v| &v.way);
         let sections = all.map(|s| &self.plan.sections[self.tracks.section_at(s.0)]);
@@ -801,7 +812,7 @@ impl World {
             (s.address & 0x7F) as u8,
             s.speed,
             s.dirf,
-            0x04 | u8::from(!self.halted) << 1 | u8::from(self.power),
+            0x04 | u8::from(!self.halted) << 1 | u8::from(self.power || self.short),
             0,
             (s.address >> 7) as u8,
             s.snd,
@@ -823,7 +834,7 @@ impl World {
             (_, Message::Power(n)) => {
                 let comes = n && !self.power;
                 self.power = n;
-                self.halted = false;
+                (self.halted, self.short) = (false, false);
                 match self.detectors {
                     Detectors::ReportAfterPowerOn if n => self.wakes = Some(self.time + 2.0),
                     Detectors::ReportAfterPowerCut if comes => self.wakes = Some(self.time + 2.0),

@@ -62,6 +62,27 @@ pub struct Route {
 }
 
 impl Part {
+    /// Length of the track in the drawing.
+    pub fn drawn_length(&self) -> f64 {
+        let steps = self.lines.iter().flat_map(|l| l.windows(2));
+        steps.map(|w| distance(w[0], w[1])).sum()
+    }
+
+    /// How far from the beginning of the track the point lies, if it lies on it.
+    fn position(&self, p: Point) -> Option<f64> {
+        let mut passed = 0.0;
+        let mut best: Option<(f64, f64)> = None;
+        for w in self.lines.iter().flat_map(|l| l.windows(2)) {
+            let (gap, t) = project(p, w[0], w[1]);
+            let long = distance(w[0], w[1]);
+            if gap <= REACH && best.is_none_or(|b| gap < b.0) {
+                best = Some((gap, passed + t * long));
+            }
+            passed += long;
+        }
+        best.map(|b| b.1)
+    }
+
     /// From the beginning of the track to its end.
     fn way(&self) -> Point {
         let line = self.lines.first();
@@ -80,6 +101,50 @@ impl Route {
     pub fn beyond(&self) -> impl Iterator<Item = usize> + '_ {
         let last = self.parts.last().filter(|_| self.shunting);
         last.into_iter().flat_map(|p| p.crossings.iter().copied())
+    }
+
+    /// The train that has come by this route is to go on by the other one, which needs a
+    /// switch moved in the section between them.
+    pub fn switches_under(&self, next: &Route, plan: &Plan) -> Vec<u16> {
+        let here = plan.sections[next.start].sensor;
+        let came = self.parts.iter().flat_map(|p| &p.switches);
+        let moves = |&&(address, position): &&(u16, bool)| {
+            let v = plan.switches.iter().find(|v| v.address == address);
+            let mut all = next.parts.iter().flat_map(|p| &p.switches);
+            v.is_some_and(|v| here.is_some_and(|s| v.sensors.contains(&s)))
+                && all.any(|s| *s == (address, !position))
+        };
+        came.filter(moves).map(|s| s.0).collect()
+    }
+
+    /// The train turns at the end of this route and goes back over a switch that it has just
+    /// passed there. Its end has to get behind the signal for the way back first: over which
+    /// part of the section, 0 to 1. None = no such switch has to be moved.
+    pub fn clearance(&self, back: &Route, plan: &Plan) -> Option<f64> {
+        if back.start != self.target || self.end_signal == Some(back.signal) {
+            return None;
+        }
+        let switches = self.switches_under(back, plan);
+        if switches.is_empty() {
+            return None;
+        }
+        let last = self.parts.last()?;
+        let signal = &plan.signals[back.signal];
+        let symbols = plan
+            .switches
+            .iter()
+            .filter(|v| switches.contains(&v.address));
+        let symbols = symbols.flat_map(|v| &v.symbols).map(|m| [m.x, m.y]);
+        let farthest = symbols.filter_map(|p| last.position(p)).fold(0.0, f64::max);
+        let signal = last.position([signal.x, signal.y]);
+        let until = signal.map(|s| s.max(farthest) / last.drawn_length());
+        Some(until.filter(|u| u.is_finite()).unwrap_or(1.0))
+    }
+
+    /// The section before the last one, if the train passes the whole of it on this route.
+    pub fn part_before_last(&self) -> Option<&Part> {
+        let i = self.parts.len().checked_sub(2)?;
+        (i >= usize::from(self.approach)).then(|| &self.parts[i])
     }
 
     /// The previous pass through the section of this part. A return loop may begin and
@@ -774,6 +839,13 @@ impl Tracks {
     /// ends, then the longest one. It runs from the left to the right.
     pub fn way_through(&self, section: usize) -> Vec<Step> {
         self.way_over(section, |_| true)
+    }
+
+    /// First sections behind a signal.
+    pub fn behind_signal(&self, signal: usize) -> BTreeSet<usize> {
+        let from = self.routes.iter().filter(|r| r.signal == signal);
+        from.map(|r| r.parts[usize::from(r.approach)].section)
+            .collect()
     }
 
     /// Length of the way through the piece of a section where the edge lies.

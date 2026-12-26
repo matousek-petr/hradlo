@@ -12,6 +12,7 @@
 
 use crate::lang::pick;
 use crate::tr;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,6 +25,7 @@ use crate::encode;
 use crate::journey::{Journey, START};
 use crate::loconet::{F0_F4, F5_F8};
 use crate::plan::{Plan, Train};
+use crate::routes::{Part, Route};
 use crate::trips::{Node, Trip};
 
 /// All times are in seconds.
@@ -58,6 +60,19 @@ const ATTEMPTS: u8 = 5;
 
 /// Reason of the end of a ride which is no fault.
 const TAKEN: &str = "taken";
+/// A section beyond the end of a route must be occupied for so long, so that a flicker does
+/// not stop a train that is still in front of it.
+const OVERRUN: f64 = 1.0;
+/// A train that turns above a switch stops at the latest when it has passed this part of the
+/// section, unless the switch is still not clear. Estimated from its speed before.
+const FARTHEST: f64 = 0.6;
+/// By now it would have to be in the next section, which is kept free for it.
+const LAST_CHANCE: f64 = 1.2;
+/// Reserve for the end of the train to clear the switch: seconds, and how many times longer it
+/// may take when the lengths of the sections are known and when they are only drawn.
+const CLEARING: f64 = 1.0;
+const CLEARING_MEASURED: f64 = 1.3;
+const CLEARING_DRAWN: f64 = 2.0;
 /// Reason of a fault after which the train is probably still in its last place.
 const LOST: &str = "lost";
 
@@ -140,6 +155,24 @@ pub(super) struct Run {
     pub(super) leaving: Vec<usize>,
     /// Sections beyond the end of the route that were free when the train came.
     beyond: Vec<usize>,
+    /// One of them that got occupied, and since when.
+    over: Option<(usize, f64)>,
+    /// It has disappeared from the sensors in front of the end of its route, so it stands.
+    hidden: bool,
+    /// And it was no bad contact.
+    surely_hidden: bool,
+    /// Sections where it may still be although their sensors do not tell. They stay owned
+    /// until it is seen at the end of a route.
+    unseen: Vec<usize>,
+    /// Seconds in which it would pass the whole last section of its route at the station
+    /// speed, by the time it needed for the sections before. None = not known.
+    pace: Option<f64>,
+    /// It has been moving since it entered the latest section, so its speed can be measured.
+    steady: bool,
+    /// Since when nothing behind it has been occupied at the end of its route.
+    tail: Option<f64>,
+    /// It has stopped only after its end had cleared the switches there.
+    clear: bool,
     /// When it came to its latest place.
     arrived: f64,
     waiting: Option<f64>,
@@ -176,6 +209,14 @@ pub(super) fn coded(percent: f64) -> u8 {
         return 0;
     }
     (percent * 1.26).round().clamp(1.0, 126.0) as u8 + 1
+}
+
+fn without_a_route(section: &str) -> String {
+    tr!(
+        "it entered section {section} without a route",
+        "vjel do úseku {section} bez cesty",
+        "der Zug ist ohne Fahrstraße in Abschnitt {section} eingefahren"
+    )
 }
 
 /// Within this time a train going at the speed reaches the next section.
@@ -215,6 +256,14 @@ impl Run {
             stopped: clock,
             leaving: vec![],
             beyond: vec![],
+            over: None,
+            hidden: false,
+            surely_hidden: false,
+            unseen: vec![],
+            pace: None,
+            steady: false,
+            tail: None,
+            clear: true,
             arrived: clock,
             waiting: None,
             reason: String::new(),
@@ -256,6 +305,7 @@ impl Run {
             self.stopped = clock;
         }
         self.speed = 0;
+        self.steady = false;
     }
 
     fn ask(&mut self, clock: f64) {
@@ -531,6 +581,7 @@ impl Controller {
         if let Spot::Route(n, index, part) = r.spot {
             let route = run.trip.nodes[n].moves[index].route;
             run.lock = self.relock(now, route, address, part, &r.released)?;
+            self.reserve(run.lock, &run.trip.nodes[n].moves[index].beyond);
         }
         if r.parked {
             run.stage = Stage::Parked;
@@ -900,6 +951,9 @@ impl Controller {
             let ready = !self.has_whole(a) || self.owns_whole(a);
             if !held && (ready || run.stage == Stage::Acquiring) {
                 self.step(now, &mut run);
+            } else {
+                // it stops, so nobody knows how far it gets in the meantime
+                (run.steady, run.tail) = (false, None);
             }
             if run.active() {
                 let speed = if held { 0 } else { run.speed };
@@ -1059,12 +1113,25 @@ impl Controller {
                 let sensor = self.sensor(run.place().section);
                 let stop = &run.train.stops[run.place().stop];
                 let track = stop.tracks.iter().find(|t| Some(t.sensor) == sensor);
-                let time = track.map_or(0.0, |t| t.time);
+                let mut time = track.map_or(0.0, |t| t.time);
+                if self.clearance(run).is_some() {
+                    time = run.pace.map_or(time, |p| time.min(p * FARTHEST));
+                }
                 // the train covers about the same distance as if it stopped at once
                 let braking = BRAKING.min(2.0 * time);
                 let left = time + braking / 2.0 - (clock - since);
-                if left <= braking && self.on_switches(run) {
-                    if clock - run.arrived > section_timeout(run.speed) {
+                run.tail = match self.reaches_into(run) {
+                    None => run.tail.or(Some(clock)),
+                    Some(_) => None,
+                };
+                run.clear = self.is_clear(run);
+                if left <= braking && (self.on_switches(run) || !run.clear) {
+                    let last_chance = run.pace.map_or(0.0, |p| p * LAST_CHANCE);
+                    let long = match run.clear {
+                        true => section_timeout(run.speed),
+                        false => last_chance.min(section_timeout(run.speed)),
+                    };
+                    if clock - run.arrived > long {
                         return self.fault(now, run, &self.too_long(run, None));
                     }
                     run.speed = coded(run.train.station_speed.into());
@@ -1087,6 +1154,87 @@ impl Controller {
         self.beyond_signal(run).is_some() && self.reaches_into(run).is_some()
     }
 
+    /// The train turns here and goes back over a switch that it has just passed: which part of
+    /// this section its end has to clear first, see `Route::clearance`.
+    fn clearance(&self, run: &Run) -> Option<f64> {
+        let place = run.place();
+        // nothing would stop it in front of a buffer stop
+        let goes_on = place.standing && place.signal.is_some();
+        let (_, came) = self.last_route(run).filter(|_| goes_on)?;
+        let turning = place.moves.iter().filter(|m| m.forward != place.forward);
+        turning
+            .filter_map(|m| came.clearance(&self.tracks.routes[m.route], &self.plan))
+            .max_by(f64::total_cmp)
+    }
+
+    /// The route by which the train has come or is coming to its place, and its first node.
+    fn last_route(&self, run: &Run) -> Option<(usize, &Route)> {
+        let known = run.origin().moves.get(run.last_move.1);
+        let known = known.filter(|m| m.to == run.node);
+        // after a restart only the place is known
+        let known = known.map(|m| (run.last_move.0, m));
+        let (from, m) = known.or_else(|| run.trip.moves_to(run.node).next())?;
+        Some((from, &self.tracks.routes[m.route]))
+    }
+
+    /// The last section of the latest route and the one before it, which tells the speed.
+    /// None = the train started just in front of the last one.
+    fn last_parts(&self, run: &Run) -> Option<(&Part, &Part)> {
+        let (from, route) = self.last_route(run)?;
+        let through = || {
+            let (_, m) = run.trip.moves_to(from).next()?;
+            let passes = !run.trip.nodes[from].standing;
+            self.tracks.routes[m.route].parts.last().filter(|_| passes)
+        };
+        let before = route.part_before_last().or_else(through)?;
+        Some((before, route.parts.last()?))
+    }
+
+    /// Has the end of the train cleared the switch in the section where it turns? The sensors
+    /// can not tell, but its speed is known from the sections before.
+    fn is_clear(&self, run: &Run) -> bool {
+        let Some(part) = self.clearance(run) else {
+            return true;
+        };
+        let Some((before, last)) = self.last_parts(run) else {
+            // only the user knows how fast it is, from the stopping time
+            return self.reaches_into(run).is_none();
+        };
+        let Some((pace, tail)) = run.pace.zip(run.tail) else {
+            return false;
+        };
+        let known = |p: &Part| self.plan.sections[p.section].length.is_some();
+        let reserve = match known(before) && known(last) {
+            true => CLEARING_MEASURED,
+            false => CLEARING_DRAWN,
+        };
+        self.auto.clock - tail >= pace * part * reserve + CLEARING
+    }
+
+    /// The same for a train that has passed the whole section, so its speed there is known.
+    fn is_clear_beyond(&self, run: &Run) -> bool {
+        let Some(part) = self.clearance(run).filter(|_| !run.clear) else {
+            return true;
+        };
+        let clock = self.auto.clock;
+        let passed = run.tail.map_or(0.0, |t| clock - t);
+        passed >= (clock - run.arrived) * part * CLEARING_MEASURED
+    }
+
+    /// How long it would take to pass the last section of the route, when the one before it
+    /// took so many seconds.
+    fn pace_from(&self, run: &Run, seconds: f64) -> Option<f64> {
+        let (before, last) = self.last_parts(run)?;
+        let real = |p: &Part| self.plan.sections[p.section].length.map(f64::from);
+        let ratio = match real(last).zip(real(before)) {
+            Some((last, before)) => last / before,
+            None => last.drawn_length() / before.drawn_length(),
+        };
+        let slower = f64::from(run.speed) / f64::from(coded(run.train.station_speed.into()));
+        let pace = seconds * ratio * slower;
+        (pace.is_finite() && pace > 0.0).then_some(pace)
+    }
+
     /// Sections beyond the place where the train turns behind a signal, if it does.
     fn beyond_signal(&self, run: &Run) -> Option<Vec<usize>> {
         let place = run.place();
@@ -1101,8 +1249,16 @@ impl Controller {
 
     /// Why the train can not turn behind the signal. `over` = the section it has reached.
     fn too_long(&self, run: &Run, over: Option<usize>) -> String {
-        let end = self.reaches_into(run).unwrap_or(run.origin().section);
-        let end = self.section_name(end);
+        let end = self.reaches_into(run);
+        if end.is_none() && !run.clear {
+            return tr!(
+                "it can not turn on {}, the switch under it may not be free yet",
+                "nemůže se otočit na {}, výhybka pod ním ještě nemusí být volná",
+                "der Zug kann auf {} nicht wenden, die Weiche unter ihm ist vielleicht noch nicht frei",
+                self.section_name(run.place().section)
+            );
+        }
+        let end = self.section_name(end.unwrap_or(run.origin().section));
         match over.map(|s| self.section_name(s)) {
             Some(over) => tr!(
                 "it can not turn here, it reaches from section {end} to section {over}",
@@ -1121,6 +1277,7 @@ impl Controller {
     fn stand(&mut self, run: &mut Run) {
         let clock = self.auto.clock;
         run.stop(clock);
+        self.reserve(run.lock, &BTreeSet::new());
         self.note_ride(run);
         self.set_due(run);
         run.stage = Stage::Standing {
@@ -1200,16 +1357,25 @@ impl Controller {
         run: &Run,
     ) -> Result<(usize, Check, [Witness; 2]), String> {
         let behind = self.behind(run).first().copied();
+        let unseen = run.unseen.first().copied();
         let mut refused: Option<String> = None;
         let late = self.waiting_too_long(run);
         let mut preferred: Option<Vec<(u16, BTreeSet<usize>)>> = None;
         for (i, m) in run.place().moves.iter().enumerate() {
-            let route = &self.tracks.routes[m.route];
+            let mut route = Cow::Borrowed(&self.tracks.routes[m.route]);
+            if !m.beyond.is_empty() {
+                let last = route.to_mut().parts.last_mut();
+                last.into_iter().for_each(|p| p.crossings.extend(&m.beyond));
+            }
             let turns = run.place().standing && m.forward != run.place().forward;
-            let why = match self.check(now, route, Some(run.address)) {
+            let why = match self.check(now, &route, Some(run.address)) {
                 Err(e) => e,
-                Ok(_) if behind.is_some() && (turns || self.moves_switch_behind(route)) => {
-                    let track = self.section_name(behind.unwrap_or_default());
+                Ok(_) if turns && !run.clear => self.too_long(run, None),
+                Ok(_)
+                    if behind.is_some() && turns
+                        || behind.or(unseen).is_some() && self.moves_switch_behind(&route) =>
+                {
+                    let track = self.section_name(behind.or(unseen).unwrap_or_default());
                     tr!(
                         "the switches behind it can be moved only after it leaves section {track}",
                         "výhybky za ním se můžou přestavit, až uvolní úsek {track}", "die Weichen hinter dem Zug lassen sich erst stellen, wenn er Abschnitt {track} verlassen hat"
@@ -1399,10 +1565,12 @@ impl Controller {
         let m = run.place().moves[index].clone();
         self.auto.guard.accept(witness);
         run.lock = self.lock(now, m.route, check, Some(run.address));
+        self.reserve(run.lock, &m.beyond);
         run.last_move = (run.node, index);
         run.node = m.to;
         let target = run.place().section;
         run.leaving.retain(|&s| s != target);
+        run.unseen.retain(|&s| s != target);
         self.auto.owners.insert(target, run.address);
         run.waiting = None;
         run.reason.clear();
@@ -1509,6 +1677,11 @@ impl Controller {
         }
         run.failures = 0;
         run.needed = false;
+        (run.over, run.hidden) = (None, false);
+        (run.pace, run.tail) = (None, None);
+        run.clear = self.clearance(run).is_none();
+        run.beyond = self.ahead_of(run);
+        run.beyond.retain(|&s| !self.occupied(s));
         run.stage = Stage::Riding {
             since: self.auto.clock,
             visited: 0,
@@ -1523,8 +1696,24 @@ impl Controller {
         // a finished route has disappeared
         let route = self.route_state(run.lock);
         let arrived = route.as_ref().is_none_or(|r| r.arrived);
+        let all = self
+            .last_route(run)
+            .map_or(0, |(_, r)| r.parts[usize::from(r.approach)..].len());
+        let reached = route.as_ref().map_or(all, |r| r.visited);
+        if reached > visited {
+            let steady = std::mem::replace(&mut run.steady, true);
+            // the section before may belong to the previous route
+            let entered = if visited > 0 { since } else { run.arrived };
+            run.pace = match steady && arrived && reached == visited + 1 {
+                true => self.pace_from(run, clock - entered),
+                false => None,
+            };
+        }
         if let Some(r) = &route {
-            let timeout = section_timeout(run.speed);
+            let timeout = section_timeout(match run.hidden {
+                true => coded(run.train.station_speed.into()),
+                false => run.speed,
+            });
             if r.visited == visited && clock - since > timeout {
                 let why = tr!(
                     "it did not get within {} s to section {}",
@@ -1541,7 +1730,8 @@ impl Controller {
                     visited: r.visited,
                 };
                 run.speed = coded(self.speed_at(run, r.current, arrived));
-            } else if clock - since >= SPEED_UP
+            } else if !run.hidden
+                && clock - since >= SPEED_UP
                 && visited > 0
                 && self.leaves_station(run, r.current)
             {
@@ -1551,20 +1741,152 @@ impl Controller {
         if visited == 0 && (arrived || route.is_some_and(|r| r.visited > 0)) {
             let left = run.origin().section;
             if left != run.place().section && !run.leaving.contains(&left) {
-                run.leaving.push(left);
+                // its sensor may have been silent, so nobody knows when it is really free
+                match run.unseen.is_empty() {
+                    true => run.leaving.push(left),
+                    false => run.unseen.push(left),
+                }
             }
         }
-        if arrived {
-            run.arrived = clock;
-            let beyond = self.beyond_signal(run);
-            run.beyond = beyond.unwrap_or_else(|| self.sections_beyond(run.place()));
-            run.beyond.retain(|&s| !self.occupied(s));
-            if run.place().standing {
-                run.speed = coded(run.train.station_speed.into());
-                run.stage = Stage::Arriving { since: clock };
-            } else {
-                run.ask(clock);
+        if !arrived {
+            return self.watch(now, run);
+        }
+        run.arrived = clock;
+        run.leaving.append(&mut run.unseen);
+        run.beyond = self.ahead_of(run);
+        run.beyond.retain(|&s| !self.occupied(s));
+        if !run.place().standing {
+            run.ask(clock);
+        } else if std::mem::take(&mut run.hidden) && run.surely_hidden && run.clear {
+            // it has been here for some time and stands already
+            self.stand(run);
+        } else {
+            run.speed = coded(run.train.station_speed.into());
+            run.stage = Stage::Arriving { since: clock };
+        }
+    }
+
+    /// The train has not come to the end of its route yet. Or has it, and the sensor there
+    /// is silent? Then nobody else would stop it in front of the signal.
+    fn watch(&mut self, now: Instant, run: &mut Run) {
+        let clock = self.auto.clock;
+        let (Some(r), Stage::Riding { since, .. }) = (self.route_state(run.lock), &run.stage)
+        else {
+            return;
+        };
+        let since = *since;
+        let lost = self.out_of_sight(now, run.lock);
+        // one silent section on the way does not matter
+        let near = r.ahead == 1 || r.ahead == 2 && lost.is_some_and(|l| l.1);
+        let over = self.entered_beyond(run).filter(|_| near);
+        run.over = over.map(|s| match run.over {
+            Some((before, since)) if before == s => (s, since),
+            _ => (s, clock),
+        });
+        let turns = self.beyond_signal(run).is_some();
+        if let Some((s, _)) = run.over.filter(|o| clock - o.1 >= OVERRUN) {
+            return self.ran_over(now, run, s, turns);
+        }
+        // behind a signal where it only turns the next section will tell
+        let patience = if turns {
+            section_timeout(run.speed) / 2.0
+        } else {
+            0.0
+        };
+        let lost = lost.filter(|_| r.ahead == 1 && clock - since >= patience);
+        let Some((seen, surely)) = lost else {
+            if run.hidden {
+                // it was only a bad contact
+                run.hidden = false;
+                run.speed = coded(self.speed_at(run, r.current, false));
             }
+            return;
+        };
+        if !run.hidden {
+            (run.hidden, run.surely_hidden) = (true, false);
+            run.stop(clock);
+        }
+        if !surely || std::mem::replace(&mut run.surely_hidden, true) {
+            return;
+        }
+        let (name, end) = (
+            self.train_name(run.address),
+            self.section_name(run.place().section),
+        );
+        self.notify(tr!(
+            "{name} has stopped: section {end} does not report it. Check the sensor",
+            "{name} zastavil: úsek {end} ho nehlásí. Zkontrolujte jeho snímač",
+            "{name} hat angehalten: Abschnitt {end} meldet den Zug nicht. Prüfen Sie den Melder"
+        ));
+        if !run.place().standing {
+            // it stands in front of the signal and goes on when it gets the next route
+            self.auto.owners.insert(seen, run.address);
+            run.unseen.push(seen);
+            self.come_unseen(now, run);
+        }
+    }
+
+    /// Section beyond the end of the route that nobody else could have entered.
+    fn entered_beyond(&self, run: &mut Run) -> Option<usize> {
+        let mut beyond = self.ahead_of(run);
+        let entered =
+            |s: usize| self.occupied(s) && run.beyond.contains(&s) && self.belongs_to_nobody(s);
+        beyond.retain(|&s| !self.occupied(s) || entered(s));
+        let over = beyond.iter().copied().find(|&s| entered(s));
+        run.beyond = beyond;
+        over
+    }
+
+    fn belongs_to_nobody(&self, section: usize) -> bool {
+        self.route_over(section).is_none() && !self.auto.owners.contains_key(&section)
+    }
+
+    /// Sections where the train gets when it does not stop at the end of its route.
+    fn ahead_of(&self, run: &Run) -> Vec<usize> {
+        let beyond = self.beyond_signal(run);
+        beyond.unwrap_or_else(|| self.sections_beyond(run.place()))
+    }
+
+    /// The train has passed the end of its route and nobody has seen it there.
+    fn ran_over(&mut self, now: Instant, run: &mut Run, over: usize, turns: bool) {
+        self.auto.owners.insert(over, run.address);
+        run.unseen.push(over);
+        if !turns {
+            let over = self.section_name(over);
+            return self.fault(now, run, &without_a_route(&over));
+        }
+        if self.on_switches(run) || self.occupied(run.origin().section) {
+            return self.fault(now, run, &self.too_long(run, Some(over)));
+        }
+        // it is behind the signal, only a bit further than it should be
+        let end = self.section_name(run.place().section);
+        self.notify(tr!(
+            "{end}: the sensor did not notice the train",
+            "{end}: snímač nezachytil vlak",
+            "{end}: Der Melder hat den Zug nicht bemerkt"
+        ));
+        self.come_unseen(now, run);
+    }
+
+    /// Goes on as if the sensor at the end of the route had reported the train.
+    fn come_unseen(&mut self, now: Instant, run: &mut Run) {
+        let clock = self.auto.clock;
+        self.reached_unseen(now, run.lock);
+        let left = run.origin().section;
+        if left != run.place().section
+            && !run.leaving.contains(&left)
+            && !run.unseen.contains(&left)
+        {
+            run.leaving.push(left);
+        }
+        (run.arrived, run.hidden, run.over) = (clock, false, None);
+        run.beyond = self.ahead_of(run);
+        run.beyond.retain(|&s| !self.occupied(s));
+        run.stop(clock);
+        if run.place().standing {
+            self.stand(run);
+        } else {
+            run.ask(clock);
         }
     }
 
@@ -1602,33 +1924,32 @@ impl Controller {
 
     /// First sections behind the signal in front of the train.
     fn sections_beyond(&self, place: &Node) -> Vec<usize> {
-        let routes = self.tracks.routes.iter();
-        let mut all: Vec<usize> = routes
-            .filter(|r| place.signal == Some(r.signal))
-            .map(|r| r.parts[usize::from(r.approach)].section)
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        all
+        let beyond = place.signal.map(|s| self.tracks.behind_signal(s));
+        beyond.into_iter().flatten().collect()
     }
 
     /// Has the train run past the place where it should have stopped?
     fn check_overrun(&mut self, now: Instant, run: &mut Run) {
         let rolling = run.speed > 0 || self.auto.clock - run.stopped < ROLLING;
-        let nobody = |s: usize| self.route_over(s).is_none() && !self.auto.owners.contains_key(&s);
         let over = run.beyond.iter().copied();
         let Some(s) = over
             .filter(|_| rolling)
-            .find(|&s| self.occupied(s) && nobody(s))
+            .find(|&s| self.occupied(s) && self.belongs_to_nobody(s))
         else {
             return;
         };
         run.beyond.clear();
-        if self.on_switches(run) {
+        if self.on_switches(run) || !self.is_clear_beyond(run) {
             return self.fault(now, run, &self.too_long(run, Some(s)));
         }
+        run.clear = true;
         let (name, over) = (self.train_name(run.address), self.section_name(s));
-        if run.place().standing {
+        if self.clearance(run).is_some() {
+            // it had to go so far, and the section was kept free for it
+            if matches!(run.stage, Stage::Arriving { .. }) {
+                self.stand(run);
+            }
+        } else if run.place().standing {
             let track = self.section_name(run.place().section);
             self.notify(tr!(
                 "{name} ran from track {track} into section {over}. Shorten its stopping time \
@@ -1639,15 +1960,7 @@ impl Controller {
                 self.stand(run);
             }
         } else {
-            self.fault(
-                now,
-                run,
-                &tr!(
-                    "it entered section {over} without a route",
-                    "vjel do úseku {over} bez cesty",
-                    "der Zug ist ohne Fahrstraße in Abschnitt {over} eingefahren"
-                ),
-            );
+            self.fault(now, run, &without_a_route(&over));
         }
     }
 
@@ -2549,6 +2862,37 @@ mod tests {
             "its name stays on the plan: {train}"
         );
         z.command("speed 11 20").unwrap();
+    }
+
+    /// The command station turns the power off because of a short circuit and its slots go on
+    /// claiming that it is on. The detectors then report everything as free.
+    #[test]
+    fn short_circuit_on_the_way() {
+        let mut z = Bench::with(&[11]);
+        z.command("train 11 1").unwrap();
+        while !z.at(11).contains(&31) {
+            z.run(0.5);
+        }
+        let message = z.s.short_circuit();
+        z.receive(&message);
+        for b in z.s.occupied() {
+            z.report(b, false);
+        }
+        let (before, sent) = (z.at(11), z.sent.len());
+        z.run(200.0);
+        assert_eq!(z.r.state.power, Some(false));
+        assert_eq!(z.at(11), before);
+        // the end of a pulse for a switch may still come
+        let starts = |b: &Vec<u8>| b[0] == 0xA0 && b[2] > 1 || b[0] == 0xB0 && b[2] & 0x10 != 0;
+        let starts: Vec<_> = z.sent[sent..].iter().filter(|b| starts(b)).collect();
+        assert!(starts.is_empty(), "{starts:02X?}");
+        z.command("power 1").unwrap();
+        for b in z.s.occupied() {
+            z.report(b, true);
+        }
+        z.run(60.0);
+        z.no_accident();
+        assert_ne!(z.at(11), before, "it goes on by itself");
     }
 
     #[test]

@@ -53,6 +53,10 @@ Wartezeit. Jedes Gleis hat eine Zeit von der Einfahrt bis zum Stillstand. Hat ei
 zu spät gehalten, klicken Sie auf „später“ oder „früher“. Jeder Klick ändert diese Zeit um eine
 halbe Sekunde. Kann ein Zug den Fahrplan nicht fahren, meldet Hradlo das sofort.
 
+Fügen Sie zum Rangieren im Fahrplan einen Halt hinter den Weichen ein und stellen Sie seine Wartezeit
+auf 0. Der Zug wechselt dort die Richtung. Wechselt er sie direkt hinter einer Weiche, muss auch der
+Abschnitt nach diesem Halt frei sein.
+
 Der Gleisplan hebt die ganze Fahrt hervor. Ein kleiner Zug zeigt die Fahrt schneller als in
 Wirklichkeit. Solange der Fahrplan offen ist, zeigt der Gleisplan keine besetzten Gleise und keine
 eingestellten Fahrstraßen. Sie haben keinen Einfluss auf den Fahrplan.
