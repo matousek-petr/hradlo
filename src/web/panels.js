@@ -10,11 +10,13 @@ function homeView() {
   const p = plan && !editor && currentPanel(), [bx, by, bw, bh] = zoom.base;
   return p ? {k:Math.min(bw / p.width, bh / p.height), x:p.x + p.width / 2, y:p.y + p.height / 2} : {k:1, x:bx + bw / 2, y:by + bh / 2};
 }
-function showPanel(name) {
+/// A new panel opens by zooming from the whole plan, the others from what is visible now
+function showPanel(name, added = false) {
   shownPanel = name;
   if (name === null) sessionStorage.removeItem("panel"); else sessionStorage.setItem("panel", name);
   renderPanels();
-  zoomAll();
+  const [x, y, width, height] = zoom.base;
+  if (added) flyHome({k:1, x:x + width / 2, y:y + height / 2}, 700); else flyHome({k:zoom.k, x:zoom.x, y:zoom.y}, 450);
 }
 function renderPanels() {
   const p = currentPanel(), tab = (text, name) => {
@@ -44,20 +46,20 @@ function editPanel(p) {
   const o = $("#dialog"), error = html("p", {className:"error"});
   const [nameLabel, name] = field(say("Name", "Název", "Name"), p ? p.name : station ? station.text : "", null, {maxLength:60, required:true});
   const move = html("input", {type:"checkbox"});
-  const save = async (panels, shown) => {
+  const save = async (panels, shown, added) => {
     const e = await savePlan({...plan, panels});
     if (e) return error.textContent = say("Not saved: ", "Neuloženo: ", "Nicht gespeichert: ") + e;
     o.close();
-    showPanel(shown);
+    showPanel(shown, added);
   };
   o.replaceChildren(html("form", {onsubmit:e => {
     e.preventDefault();
     const n = {...(p && !move.checked ? p : area), name:name.value.trim()};
-    save(p ? plan.panels.map(q => q.name === p.name ? n : q) : [...plan.panels, n], n.name);
+    save(p ? plan.panels.map(q => q.name === p.name ? n : q) : [...plan.panels, n], n.name, !p);
   }}, html("h3", {textContent:p ? say(`Edit: ${p.name}`, `Upravit: ${p.name}`, `Bearbeiten: ${p.name}`) : say("New panel", "Nový panel", "Neue Ansicht")}), nameLabel,
     p ? html("label", {className:"inline"}, move, say("Use the part of the plan that is visible now", "Použít část plánu, která je teď vidět", "Den jetzt sichtbaren Teil des Gleisplans verwenden"))
-      : html("p", {textContent:say("The panel will show the part of the plan that is visible now.", "Panel ukáže část plánu, která je teď vidět.", "Die Ansicht zeigt den Teil des Gleisplans, der jetzt sichtbar ist.")}), error,
-    html("div", {className:"actions"},
+      : html("p", {textContent:say("The panel will show the part of the plan that is visible now.", "Panel ukáže část plánu, která je teď vidět.", "Die Ansicht zeigt den Teil des Gleisplans, der jetzt sichtbar ist.")}),
+    html("div", {className:"actions"}, error,
       ...(p ? [html("button", {type:"button", className:"danger", textContent:say("Delete", "Smazat", "Löschen"), onclick:() => save(plan.panels.filter(q => q.name !== p.name), null)})] : []),
       html("button", {type:"button", textContent:say("Cancel", "Zrušit", "Abbrechen"), onclick:() => o.close()}),
       html("button", {className:"primary", textContent:say("Save", "Uložit", "Speichern")}))));

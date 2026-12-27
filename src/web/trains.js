@@ -31,7 +31,8 @@ function renderTrains() {
   rowsKey = String(extraTrains());
   trainRows = [...all].sort((a, b) => locoName(a).localeCompare(locoName(b), LOCALE)).map(a => {
     const loco = plan.locomotives.find(l => l.address === a), t = plan.trains.find(t => t.address === a) || {address:a};
-    const r = {t, led:html("span", {className:"led"}), speed:html("td", {className:"num"}), picture:html("img", {className:"loco", alt:"", hidden:true}), text:html("span"), tune:html("span", {className:"tune", hidden:true})};
+    const r = {t, led:html("span", {className:"led"}), way:icon("way", "full way"), percent:html("span"), picture:html("img", {className:"loco", alt:"", hidden:true}), text:html("span"), tune:html("span", {className:"tune", hidden:true})};
+    r.speed = html("td", {className:"num"}, r.way, r.percent);
     r.drive = button("", "", () => {
       if (state.throttles.some(l => l.address === a)) return command(`release ${a}`);
       wanted = a;
@@ -51,12 +52,13 @@ function renderTrains() {
     // what is not needed every minute is under one button
     r.functions.className = "open-functions";
     const others = [r.functions, button(say("Timetable", "Jízdní řád", "Fahrplan"), "", () => openTimetable(a), "open-timetable"), ...(loco ? [button(say("Speed and stopping", "Rychlost a zastavování", "Geschwindigkeit und Anhalten"), "", () => openSpeeds(a), "open-speeds"), button(say("Edit the locomotive", "Upravit lokomotivu", "Lok bearbeiten"), "", () => editLoco(a), "open-loco")] : [])];
-    const open = button("…", say("Other choices", "Další volby", "Weitere Optionen"), () => {
+    const open = button("", say("Other choices", "Další volby", "Weitere Optionen"), () => {
       const m = $("#rowMenu"), again = popup && popup.button === open;
       closePopup();
       if (again) return;
       m.replaceChildren(...others); openPopup(m, open);
     }, "open");
+    open.append(icon("dots", "dots"));
     open.ariaLabel = `${say("Other choices", "Další volby", "Weitere Optionen")}: ${locoName(a)}`; open.setAttribute("aria-haspopup", "true"); open.setAttribute("aria-expanded", "false");
     const functions = html("div", {className:"fns"});
     r.f = functionButtons(functions, a, loco ? loco.functions : NO_FUNCTIONS, "ctl");
@@ -109,7 +111,7 @@ function openPlaces() {
   }}, html("h3", {textContent:say("Where the trains stand", "Kde stojí vlaky", "Wo die Züge stehen")}),
     html("p", {textContent:say(`State when Hradlo was closed: ${when}. Keep ticked only the trains that stand on these tracks. The switches under them must not have been moved since then.`, `Stav při vypnutí: ${when}. Nechte zaškrtnuté jen vlaky, které na těchto kolejích stojí. Výhybky pod nimi se od té doby nesměly přestavit.`, `Zustand beim Beenden von Hradlo: ${when}. Lassen Sie nur die Züge angehakt, die auf diesen Gleisen stehen. Die Weichen unter ihnen dürfen seitdem nicht gestellt worden sein.`)}),
     html("div", {className:"places"}, ...[...rows].map(([a, r]) => html("label", {}, r.check, html("b", {textContent:locoName(a)}), r.where))),
-    hint, error, html("div", {className:"actions"}, forget,
+    hint, html("div", {className:"actions"}, error, forget,
       html("button", {type:"button", textContent:say("Later", "Později", "Später"), onclick:() => o.close()}), html("button", {className:"primary ctl", textContent:say("Confirm the positions", "Potvrdit polohy", "Positionen bestätigen")}))));
   refreshPlaces();
   o.showModal();
@@ -164,7 +166,8 @@ function refreshTrains(alive) {
     r.on = active && s.on;
     r.tr.className = manual ? "own" : "";
     r.led.className = "led" + (s && s.stage === "faulty" || foreign ? " red" : active ? s.on || journey ? " green" : " idle" : l ? l.speed ? " green" : " idle" : "");
-    text(r.speed, l ? `${l.forward ? "▶" : "◀"} ${percent(l.speed)}` : "");
+    text(r.percent, l ? percent(l.speed) : "");
+    r.way.toggleAttribute("hidden", !l); r.way.classList.toggle("reverse", !!l && !l.forward);
     r.speed.title = l ? realSpeed(a, l.speed) : "";
     showPicture(r.picture, a);
     text(r.text, capital(leader !== null ? say(`coupled to ${locoName(leader)}`, `přivěšená k ${locoName(leader)}`, `an ${locoName(leader)} gekuppelt`) : mistake && !journey ? say(`The timetable is not possible: ${mistake}`, `Jízdní řád nejde projet: ${mistake}`, `Der Fahrplan ist nicht möglich: ${mistake}`)
@@ -197,7 +200,6 @@ function refreshTrains(alive) {
     r.toggle.disabled = !allowed || !!noToggle; r.toggle.title = noToggle;
     r.send.disabled = !!noSend; r.send.title = noSend || say("Goes once to the track you choose", "Jednou dojede na kolej, kterou vyberete", "Fährt einmal auf das gewählte Gleis");
     text(r.toggle, r.on ? say("End timetable", "Ukončit řád", "Fahrplan beenden") : say("Start timetable", "Spustit řád", "Fahrplan starten"));
-    r.toggle.classList.toggle("on", !!r.on);
     showFunctions(r);
   }
   refreshWagons();
@@ -407,11 +409,11 @@ class Timetable {
     const box = html("div", {className:"stop" + (active ? " active" : "")},
       html("div", {className:"head"}, html("b", {textContent:k ? say(`Stop ${k + 1}`, `${k + 1}. zastávka`, `Halt ${k + 1}`) : say("Home track", "Výchozí kolej", "Heimatgleis")}),
         button(active ? say("Done", "Hotovo", "Fertig") : say("Change tracks", "Změnit koleje", "Gleise ändern"), say("Choose the tracks by clicks on the plan", "Koleje vyberete kliknutím v plánku", "Wählen Sie die Gleise mit Klicks im Gleisplan"), () => { this.active = active ? null : k; this.changed(); }, active ? "primary" : ""),
-        ...(k ? [button("✕", say("Delete the stop", "Smazat zastávku", "Halt löschen"), () => { this.t.stops.splice(k, 1); this.active = null; this.changed(); })] : [])));
+        ...(k ? [iconButton("close", say("Delete the stop", "Smazat zastávku", "Halt löschen"), () => { this.t.stops.splice(k, 1); this.active = null; this.changed(); })] : [])));
     if (active) box.append(html("p", {textContent:k ? say("Click the plan to add or remove tracks. The first one is preferred.", "Klikáním v plánku přidáte nebo odeberete koleje. První má přednost.", "Klicken Sie im Gleisplan, um Gleise hinzuzufügen oder zu entfernen. Das erste wird bevorzugt.") : say("Click the track on the plan where the train begins and ends.", "Klikněte v plánku na kolej, kde vlak začíná a končí.", "Klicken Sie im Gleisplan auf das Gleis, auf dem der Zug beginnt und endet.")}));
     s.tracks.forEach((t, i) => box.append(html("div", {className:"track"},
       html("span", {textContent:trackName(t.sensor)}),
-      ...(i ? [button("↑", say("Prefer", "Upřednostnit", "Bevorzugen"), () => { s.tracks.splice(i - 1, 0, ...s.tracks.splice(i, 1)); this.changed(); })] : []),
+      ...(i ? [iconButton("up", say("Prefer", "Upřednostnit", "Bevorzugen"), () => { s.tracks.splice(i - 1, 0, ...s.tracks.splice(i, 1)); this.changed(); })] : []),
       html("label", {className:"inline", title:say("How long after entering the track the train should stand", "Za jak dlouho od vjezdu na kolej má vlak stát", "Wie lange nach der Einfahrt ins Gleis der Zug stehen soll")}, say("stops in", "zastaví za", "hält nach"),
         number(t.time, n => t.time = Math.min(n, 300), {ariaLabel:say(`Stops in, ${trackName(t.sensor)}`, `Zastaví za, ${trackName(t.sensor)}`, `Hält nach, ${trackName(t.sensor)}`)}), "s"))));
     const side = this.sides[k] = sideChoice(say("Departure", "Odjezd", "Abfahrt"), s.departure, x => { s.departure = x; this.open.delete(s); this.changed(); });

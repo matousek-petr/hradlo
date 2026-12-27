@@ -81,7 +81,6 @@ function editRule(index) {
       select(Array.from({length:LAST_FUNCTION + 1}, (_, i) => [i, functionLabel(s.address, i)]), s.function, v => s.function = v), select(onOff, s.on, v => s.on = v)]
     : s.kind === "wait" ? [number(s.seconds, {min:.1, max:3600, step:.1, ariaLabel:say("Seconds", "Sekundy", "Sekunden")}, v => s.seconds = v), html("span", {textContent:"s"})]
     : [html("input", {value:s.text, maxLength:60, required:true, autocomplete:"off", ariaLabel:say("Text of the notice", "Text hlášení", "Text der Meldung"), onchange:e => s.text = e.target.value.trim()})];
-  const small = (textContent, title, onclick, disabled = false) => html("button", {type:"button", textContent, title, ariaLabel:title, onclick, disabled});
   const time = (name, key) => html("input", {type:"time", required:true, ariaLabel:name, value:clockValue(r[key]), onchange:e => r[key] = clockMinute(e.target.value)});
   const save = async change => { const e = await saveRules(change); if (e) error.textContent = say("Not saved: ", "Neuloženo: ", "Nicht gespeichert: ") + e; else o.close(); };
 
@@ -102,10 +101,10 @@ function editRule(index) {
         ...(r.from === undefined ? [] : [html("div", {className:"step"}, time(say("From", "Od", "Von"), "from"), html("span", {textContent:"–"}), time(say("To", "Do", "Bis"), "to"))])]),
       html("h3", {textContent:say("Then", "Potom", "Dann")}),
       ...r.steps.map((s, i) => html("div", {className:"step"}, html("b", {textContent:kinds.find(k => k[0] === s.kind)?.[1] || ""}), ...controls(s),
-        small("▲", say("Move up", "Posunout nahoru", "Nach oben"), () => { r.steps.splice(i - 1, 0, ...r.steps.splice(i, 1)); draw(); }, !i),
-        small("✕", say("Remove the step", "Odebrat krok", "Schritt entfernen"), () => { r.steps.splice(i, 1); draw(); }))),
-      add, error,
-      html("div", {className:"actions"},
+        iconButton("up", say("Move up", "Posunout nahoru", "Nach oben"), () => { r.steps.splice(i - 1, 0, ...r.steps.splice(i, 1)); draw(); }, {disabled:!i}),
+        iconButton("close", say("Remove the step", "Odebrat krok", "Schritt entfernen"), () => { r.steps.splice(i, 1); draw(); }))),
+      add,
+      html("div", {className:"actions"}, error,
         ...(known ? [html("button", {type:"button", className:"danger", textContent:say("Delete", "Smazat", "Löschen"), onclick:() => save(all => all.splice(index, 1))})] : []),
         html("button", {type:"button", textContent:say("Cancel", "Zrušit", "Abbrechen"), onclick:() => o.close()}),
         html("button", {className:"primary", textContent:say("Save", "Uložit", "Speichern")})));

@@ -69,7 +69,7 @@ function renderGuide() {
   guideKey = key;
   const focused = guide.contains(document.activeElement);
   const button = (textContent, onclick, className = "") => html("button", {type:"button", textContent, onclick, className});
-  const mark = (done, e) => { if (done) e.append(html("span", {className:"tick", textContent:"✓", ariaLabel:say("done", "hotovo", "erledigt")})); return e; };
+  const mark = (done, e) => { if (done) e.append(html("span", {className:"tick", role:"img", ariaLabel:say("done", "hotovo", "erledigt")}, icon("done"))); return e; };
   const close = button(say("Close", "Zavřít", "Schließen"), () => openGuide(false));
   const real = (!c || c.moves) && !state.simulator ? [html("p", {className:"real", textContent:say("This is the real layout, the steps move real trains and switches. The simulator is on the start screen.", "Tohle je skutečné kolejiště, kroky hýbou skutečnými vlaky a výhybkami. Simulátor je na úvodní obrazovce.", "Das ist die echte Anlage, die Schritte bewegen echte Züge und Weichen. Der Simulator ist auf dem Startbildschirm.")})] : [];
   if (!c) {
@@ -84,7 +84,7 @@ function renderGuide() {
         : html("p", {textContent:say("All chapters are done.", "Všechny kapitoly jsou hotové.", "Alle Kapitel sind erledigt.")}));
   } else {
     const i = c.steps.indexOf(step), all = CHAPTERS.indexOf(c), finished = !nextStep(c), following = CHAPTERS[all + 1];
-    guide.replaceChildren(html("div", {className:"top"}, button(say("◀ Chapters", "◀ Kapitoly", "◀ Kapitel"), () => goTo(null)), close),
+    guide.replaceChildren(html("div", {className:"top"}, html("button", {type:"button", onclick:() => goTo(null)}, icon("back"), say("Chapters", "Kapitoly", "Kapitel")), close),
       html("h2", {textContent:`${all + 1}. ${c.name}`}), ...real,
       html("ol", {}, ...c.steps.map((s, k) => {
         const b = button("", () => goTo(c.id, s.id), "entry"), li = html("li", {className:s === step ? "now" : ""}, b);

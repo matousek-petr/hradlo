@@ -405,7 +405,7 @@ function couplingChoice(address) {
         ...all.map((h, i) => html("div", {className:"step"}, html("b", {textContent:locoName(h.address)}),
           check(say("turned round", "otočená opačně", "umgedreht"), h, "reversed"), check(say("same functions", "stejné funkce", "gleiche Funktionen"), h, "functions"),
           html("label", {className:"inline"}, say("speed %", "rychlost %", "Tempo %"), html("input", {type:"number", min:50, max:150, required:true, value:h.speed ?? 100, onchange:e => { h.speed = +e.target.value; }})),
-          html("button", {type:"button", textContent:"✕", title:say("Uncouple", "Odvěsit", "Abkuppeln"), ariaLabel:`${say("Uncouple", "Odvěsit", "Abkuppeln")}: ${locoName(h.address)}`, onclick:() => { all.splice(i, 1); draw(); }}))),
+          iconButton("close", say("Uncouple", "Odvěsit", "Abkuppeln"), () => { all.splice(i, 1); draw(); }, {ariaLabel:`${say("Uncouple", "Odvěsit", "Abkuppeln")}: ${locoName(h.address)}`}))),
         ...(all.length ? [html("p", {textContent:say("They go together: speed, direction and stops. If one is faster, change its speed.", "Jedou společně: rychlost, směr i zastavení. Když je některá rychlejší, upravte její rychlost.", "Sie fahren gemeinsam: Tempo, Richtung und Halt. Ist eine schneller, ändern Sie ihr Tempo.")})] : []),
         ...(others.length ? [add] : [])]));
   };
@@ -451,8 +451,8 @@ function editLoco(address, draft = {}) {
     }, n.address);
   }}, html("h3", {textContent:v ? say(`Edit: ${v.name}`, `Upravit: ${v.name}`, `Bearbeiten: ${v.name}`) : say("New locomotive", "Nová lokomotiva", "Neue Lok")}), ...(v ? [] : [vehicleKind(false, name, addr)]), nameLabel, addressLabel, picture.box,
     html("p", {textContent:say("Names of functions, empty ones stay as F1, F2…", "Popisky funkcí, prázdné zůstanou jen jako F1, F2…", "Namen der Funktionen, leere bleiben F1, F2…")}),
-    names, coupling.box, error,
-    html("div", {className:"actions"},
+    names, coupling.box,
+    html("div", {className:"actions"}, error,
       ...(v ? [html("button", {type:"button", className:"danger", textContent:say("Delete from the list", "Smazat ze seznamu", "Aus der Liste löschen"), onclick:async () => {
         await command(`release ${address}`, true);
         save(p => {

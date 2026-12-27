@@ -125,8 +125,8 @@ function editLight(address) {
     save(p => { const i = p.lights.findIndex(l => l.address === address); if (i < 0) p.lights.push(n); else p.lights[i] = n; });
   }}, html("h3", {textContent:v ? say(`Edit: ${v.name}`, `Upravit: ${v.name}`, `Bearbeiten: ${v.name}`) : say("New light", "Nové světlo", "Neues Licht")}), nameLabel, addressLabel,
     html("label", {className:"inline"}, inverted, say("Wired the other way round (On turns it off)", "Obráceně zapojené (Zapnout ho zhasne)", "Umgekehrt verdrahtet (Ein schaltet aus)")),
-    html("label", {className:"inline"}, timed, say("By model time", "Podle modelového času", "Nach Modellzeit")), onLabel, offLabel, error,
-    html("div", {className:"actions"},
+    html("label", {className:"inline"}, timed, say("By model time", "Podle modelového času", "Nach Modellzeit")), onLabel, offLabel,
+    html("div", {className:"actions"}, error,
       ...(v ? [html("button", {type:"button", className:"danger", textContent:say("Delete", "Smazat", "Löschen"), onclick:() => save(p => { p.lights = p.lights.filter(l => l.address !== address); })})] : []),
       html("button", {type:"button", textContent:say("Cancel", "Zrušit", "Abbrechen"), onclick:() => o.close()}),
       html("button", {className:"primary", textContent:say("Save", "Uložit", "Speichern")}))));

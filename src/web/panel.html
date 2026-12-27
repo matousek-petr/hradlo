@@ -91,13 +91,13 @@ if (location.hash) history.replaceState(null, "", location.pathname);
     <section class="throttles"><div class="bar"><h2 data-cs="Ovladače" data-de="Fahrregler">Throttles</h2></div><div id="cards"></div></section>
     <div id="size-right" class="gap" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the notices" data-cs-aria-label="Šířka hlášení" data-de-aria-label="Breite der Meldungen" title="Drag to resize, double click returns the usual size" data-cs-title="Tažením změníte velikost, dvojklik vrátí obvyklou" data-de-title="Ziehen ändert die Größe, Doppelklick stellt die übliche wieder her"></div>
     <div class="side">
-      <button id="openNotices" title="Show all notices" data-cs-title="Ukázat všechna hlášení" data-de-title="Alle Meldungen zeigen"><b id="fault" hidden></b><span id="lastNotice"></span><i aria-hidden="true">▴</i></button>
+      <button id="openNotices" title="Show all notices" data-cs-title="Ukázat všechna hlášení" data-de-title="Alle Meldungen zeigen"><b id="fault" hidden></b><span id="lastNotice"></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
       <section>
         <div class="tabs" role="tablist">
           <button id="tab-notices" role="tab" aria-selected="true" aria-controls="notices" data-cs="Hlášení" data-de="Meldungen">Notices</button>
           <button id="tab-traffic" role="tab" aria-selected="false" aria-controls="traffic" data-cs="Povely centrále" data-de="Gesendete Befehle">Sent commands</button>
           <button id="report" data-cs="Uložit záznam" data-de="Aufzeichnung speichern" title="Saves a file with the record of the operation and the plan, for a bug report" data-cs-title="Uloží soubor se záznamem provozu a plánem, pro hlášení chyby" data-de-title="Speichert eine Datei mit der Betriebsaufzeichnung und dem Gleisplan, für eine Fehlermeldung">Save the record</button>
-          <button id="closeNotices" title="Leave only the last notice" data-cs-title="Nechat jen poslední hlášení" data-de-title="Nur die letzte Meldung zeigen" aria-label="Leave only the last notice" data-cs-aria-label="Nechat jen poslední hlášení" data-de-aria-label="Nur die letzte Meldung zeigen">▾</button>
+          <button id="closeNotices" title="Leave only the last notice" data-cs-title="Nechat jen poslední hlášení" data-de-title="Nur die letzte Meldung zeigen" aria-label="Leave only the last notice" data-cs-aria-label="Nechat jen poslední hlášení" data-de-aria-label="Nur die letzte Meldung zeigen"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
         </div>
         <div id="notices" class="scroll" role="tabpanel" aria-labelledby="tab-notices"><ul id="log"></ul></div>
         <div id="traffic" role="tabpanel" aria-labelledby="tab-traffic" hidden>

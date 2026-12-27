@@ -81,6 +81,15 @@ function html(tag, attrs, ...children) {
   Object.assign(e, attrs); e.append(...children);
   return e;
 }
+/// Thin marks on buttons, drawn like those of the zoom: characters for them look different in every system
+const ICONS = {close:"M6 6l12 12M18 6L6 18", up:"M6 15l6-6 6 6", back:"M15 6l-6 6 6 6", done:"M5 12.5l4.5 4.5L19 7.5", dots:"M5 12h.01M12 12h.01M19 12h.01", way:"M5 4v16l15-8z"};
+function icon(name, more = "") {
+  const e = svg("svg", {viewBox:"0 0 24 24", class:`icon ${more}`.trim(), "aria-hidden":true});
+  svg("path", {d:ICONS[name]}, e);
+  return e;
+}
+/// A button with a mark only, the title says what it does
+const iconButton = (name, title, onclick, attrs) => html("button", {type:"button", className:"only", title, ariaLabel:title, onclick, ...attrs}, icon(name));
 let sectionViews = [], switchViews = [], signalViews = [], labelViews = [], canvas = null;
 const CHAMFER = 20;
 /// Chamfers a right-angled (or sharper) joint a-p-b: returns the points where the slanted
@@ -405,12 +414,16 @@ function makeCard(l) {
   };
   /// Nothing set before Stop may be sent after it
   k.stop = () => { clearTimeout(pending); pending = null; stopped = held; k.s.value = 0; dragging[a] = 0; showSpeed(0); };
-  k.back = html("button", {textContent:say("◀ Backward", "◀ Vzad", "◀ Zurück"), className:"dir", onclick:() => command(`direction ${a} 0`)});
+  k.back = html("button", {className:"dir", onclick:() => command(`direction ${a} 0`)}, icon("way", "full reverse"), say("Backward", "Vzad", "Zurück"));
   k.halt = html("button", {textContent:say("Halt", "Stát", "Halt"), className:"halt", onclick:() => { k.s.value = 0; dragging[a] = 0; command(`speed ${a} 0`); }});
-  k.forward = html("button", {textContent:say("Forward ▶", "Vpřed ▶", "Vorwärts ▶"), className:"dir", onclick:() => command(`direction ${a} 1`)});
+  k.forward = html("button", {className:"dir", onclick:() => command(`direction ${a} 1`)}, say("Forward", "Vpřed", "Vorwärts"), icon("way", "full"));
   k.picture = html("img", {className:"loco", alt:"", hidden:true});
   const functions = html("div", {className:"fns"});
   k.f = functionButtons(functions, a, v.functions);
+  // those with a name are first and wider
+  const named = k.f.filter((_, i) => v.functions[i]);
+  named.forEach((b, i) => { b.classList.add("named"); b.classList.toggle("alone", i === named.length - 1 && i % 2 === 0); });
+  functions.prepend(...named);
   k.el = html("div", {className:"card"},
     html("div", {className:"head"}, html("b", {textContent:`${a}  ${[v.name, ...coupledNames(a)].join(" + ")}`}),
       html("button", {textContent:say("Edit", "Upravit", "Bearbeiten"), onclick:() => editLoco(a)}),

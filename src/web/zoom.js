@@ -22,7 +22,7 @@ function showView() {
   canvas.setAttribute("viewBox", [zoom.x - w / 2, zoom.y - h / 2, w, h].join(" "));
   $("#plan").classList.toggle("zoomed", k !== 1);
   const home = homeView(), near = (a, b) => Math.abs(a - b) < .5;
-  $("#zoomAll").hidden = near(home.k * 100, k * 100) && near(home.x, zoom.x) && near(home.y, zoom.y);
+  $("#zoomAll").hidden = !!flight || near(home.k * 100, k * 100) && near(home.x, zoom.x) && near(home.y, zoom.y);
   $("#zoomAll").textContent = plan && !editor && currentPanel() ? say("Whole panel", "Celý panel", "Ganze Ansicht") : say("Whole plan", "Celý plán", "Ganzer Plan");
   $("#zoomIn").disabled = k >= ZOOM_MAX; $("#zoomOut").disabled = k <= limitZoom(0);
   showGrid();
@@ -39,6 +39,7 @@ function showGrid() {
 /// The place at the given point of the screen stays where it is
 function zoomBy(factor, clientX, clientY) {
   if (!canvas) return;
+  stopFlight();
   const p = planPoint(clientX, clientY), g = limitZoom(zoom.k * factor) / zoom.k;
   zoom.k *= g; zoom.x = p.x - (p.x - zoom.x) / g; zoom.y = p.y - (p.y - zoom.y) / g;
   showView();
@@ -48,11 +49,38 @@ function zoomMiddle(factor) {
   zoomBy(factor, r.x + r.width / 2, r.y + r.height / 2);
 }
 function moveView(dx, dy) {
+  stopFlight();
   const scale = canvas.getScreenCTM().a;
   zoom.x -= dx / scale; zoom.y -= dy / scale;
   showView();
 }
-const zoomAll = () => { Object.assign(zoom, homeView()); showView(); };
+const zoomAll = () => { stopFlight(); Object.assign(zoom, homeView()); showView(); };
+
+// --- the flight to a panel shows which part of the plan it is
+let flight = 0;                                      // the next step of it
+function stopFlight() {
+  cancelAnimationFrame(flight); flight = 0;
+  $("#plan").classList.remove("flying");
+}
+/// Zooms from the view `from` to the usual one. Only the view moves, tracks change their colors at once as
+/// always. Until the end a click on the plan does nothing, see `.flying` in panel.css.
+function flyHome(from, time) {
+  stopFlight();
+  const to = homeView(), ratio = to.k / from.k, same = Math.abs(ratio - 1) < .01, began = performance.now();
+  if (!canvas || matchMedia("(prefers-reduced-motion:reduce)").matches || same && Math.hypot(to.x - from.x, to.y - from.y) < 1) return zoomAll();
+  const step = now => {
+    const t = Math.max(0, now - began) / time, eased = t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
+    if (editor) return stopFlight();
+    if (t >= 1) return zoomAll();
+    // the magnification grows evenly and the middle moves with it, so the panel never leaves the view
+    const k = from.k * ratio ** eased, part = same ? eased : (1 / from.k - 1 / k) / (1 / from.k - 1 / to.k);
+    Object.assign(zoom, {k, x:from.x + (to.x - from.x) * part, y:from.y + (to.y - from.y) * part});
+    flight = requestAnimationFrame(step);
+    showView();
+  };
+  $("#plan").classList.add("flying");
+  step(began);
+}
 
 {
   const area = $("#plan"), fingers = new Map();
@@ -124,6 +152,7 @@ const zoomAll = () => { Object.assign(zoom, homeView()); showView(); };
     const r = e.target.getBoundingClientRect(), a = area.getBoundingClientRect();
     if (r.x >= a.x && r.right <= a.right && r.y >= a.y && r.bottom <= a.bottom) return;
     const p = planPoint(r.x + r.width / 2, r.y + r.height / 2);
+    stopFlight();
     zoom.x = p.x; zoom.y = p.y; showView();
   });
   new ResizeObserver(showGrid).observe(area);

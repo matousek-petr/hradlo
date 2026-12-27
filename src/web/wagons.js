@@ -21,12 +21,12 @@ function renderWagons() {
     }});
     all.setAttribute("aria-expanded", !r.more.hidden);
     const others = [all, html("button", {textContent:say("Edit the wagon", "Upravit vagon", "Wagen bearbeiten"), className:"open-wagon", onclick:() => editWagon(a)})];
-    const open = html("button", {textContent:"…", title:say("Other choices", "Další volby", "Weitere Optionen"), ariaLabel:`${say("Other choices", "Další volby", "Weitere Optionen")}: ${w.name}`, className:"open", onclick:() => {
+    const open = html("button", {title:say("Other choices", "Další volby", "Weitere Optionen"), ariaLabel:`${say("Other choices", "Další volby", "Weitere Optionen")}: ${w.name}`, className:"open", onclick:() => {
       const m = $("#rowMenu"), again = popup && popup.button === open;
       closePopup();
       if (again) return;
       m.replaceChildren(...others); openPopup(m, open);
-    }});
+    }}, icon("dots", "dots"));
     open.setAttribute("aria-haspopup", "true"); open.setAttribute("aria-expanded", "false");
     r.tr = html("tr", {className:"wagon", ondblclick:e => { if (!e.target.closest("button")) editWagon(a); }}, html("td", {}, r.led), html("td", {className:"num", textContent:a}),
       html("td", {className:"name", title:say("Double click: edit the wagon", "Dvojklik: upravit vagon", "Doppelklick: Wagen bearbeiten")}, r.picture, html("b", {textContent:w.name})), html("td", {className:"num"}),
@@ -93,8 +93,8 @@ function editWagon(address, draft = {}) {
     }, n.address);
   }}, html("h3", {textContent:w ? say(`Edit: ${w.name}`, `Upravit: ${w.name}`, `Bearbeiten: ${w.name}`) : say("New wagon", "Nový vagon", "Neuer Wagen")}), ...(w ? [] : [vehicleKind(true, name, addr)]), nameLabel, addressLabel, picture.box,
     html("p", {textContent:say("Names of functions, empty ones stay as F1, F2…", "Popisky funkcí, prázdné zůstanou jen jako F1, F2…", "Namen der Funktionen, leere bleiben F1, F2…")}), names,
-    html("label", {}, say("Goes with the locomotive", "Jede s lokomotivou", "Fährt mit der Lok"), pulls), follow, error,
-    html("div", {className:"actions"},
+    html("label", {}, say("Goes with the locomotive", "Jede s lokomotivou", "Fährt mit der Lok"), pulls), follow,
+    html("div", {className:"actions"}, error,
       ...(w ? [html("button", {type:"button", className:"danger", textContent:say("Delete from the list", "Smazat ze seznamu", "Aus der Liste löschen"), onclick:() => save(p => { p.wagons = p.wagons.filter(w => w.address !== address); })}),
         html("button", {type:"button", textContent:say("Programming…", "Programování…", "Programmierung…"), onclick:() => { o.close(); openDecoder(address); }})] : []),
       html("button", {type:"button", textContent:say("Cancel", "Zrušit", "Abbrechen"), onclick:() => o.close()}),

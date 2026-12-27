@@ -140,7 +140,7 @@ class JourneyForm {
     const last = all.length - 1;
     this.list.replaceChildren(first, ...all.map((p, i) => {
       const box = html("div", {className:"stop"}, html("div", {className:"head"}, html("b", {textContent:`${i === last ? say("Destination", "Cíl", "Ziel") : p.shunted ? say("Shunting", "Posun", "Rangieren") : p.wait === null ? say("Through", "Přes", "Über") : say("Stop", "Zastávka", "Halt")}: ${trackName(p.sensor)}`}),
-        ...(p.own === null ? [] : [button("✕", i === last ? say("Remove the destination", "Odebrat cíl", "Ziel entfernen") : say("Remove from the way", "Odebrat z cesty", "Aus dem Weg entfernen"), () => { this.points.splice(p.own, 1); this.check(); })])));
+        ...(p.own === null ? [] : [iconButton("close", i === last ? say("Remove the destination", "Odebrat cíl", "Ziel entfernen") : say("Remove from the way", "Odebrat z cesty", "Aus dem Weg entfernen"), () => { this.points.splice(p.own, 1); this.check(); })])));
       if (this.measuring) return box;
       if (i < last && !(p.shunted && p.wait === null)) {
         const stops = html("div", {className:"track"}, html("label", {className:"inline", title:say("The train stops here, waits and goes on", "Vlak tu zastaví, počká a jede dál", "Der Zug hält hier an, wartet und fährt weiter")},

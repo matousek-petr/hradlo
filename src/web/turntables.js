@@ -141,7 +141,7 @@ function tableProperties(ed, t, {heading, input, checkbox, reject, toNumber, add
   const other = say("other end", "druhý konec", "anderes Ende");
   t.tracks.forEach((k, i) => {
     const [label, name] = field(trackEnds(ed.p, t).some(e => Math.hypot(e.k[0] - k.x, e.k[1] - k.y) <= 3) ? say("Track", "Kolej", "Gleis") : say("No track ends here", "Nekončí tu žádná kolej", "Hier endet kein Gleis"), k.name, v => ed.change(() => k.name = v), {maxLength:60});
-    add(html("div", {className:"port"}, label, html("button", {type:"button", textContent:"✕", title:say("Remove", "Odebrat", "Entfernen"), ariaLabel:`${say("Remove", "Odebrat", "Entfernen")}: ${k.name}`, onclick:() => ed.change(() => t.tracks.splice(i, 1))})),
+    add(html("div", {className:"port"}, label, iconButton("close", say("Remove", "Odebrat", "Entfernen"), () => ed.change(() => t.tracks.splice(i, 1)), {ariaLabel:`${say("Remove", "Odebrat", "Entfernen")}: ${k.name}`})),
       html("div", {className:"command"}, ...commandFields(k.command, k.name, set(k, "command"), reject)),
       ...(isTraverser(t) || t.half_turn ? [] : [html("div", {className:"command"}, html("span", {textContent:other}), ...commandFields(k.other_end, `${k.name}, ${other}`, set(k, "other_end"), reject, true))]));
   });
