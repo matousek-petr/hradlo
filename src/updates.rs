@@ -31,6 +31,8 @@ pub const PACKAGE: Option<&str> = if cfg!(target_os = "macos") {
     Some("Hradlo-Setup.exe")
 } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("hradlo-linux-x86_64.tar.gz")
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some("hradlo-linux-aarch64.tar.gz")
 } else {
     None
 };

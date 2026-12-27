@@ -1,4 +1,4 @@
-# Tests the program and builds it for Windows, Linux and macOS. The results are at the
+# Tests the program and builds it for Windows, Linux (also on ARM) and macOS. The results are at the
 # bottom of the page of every run. A tag such as v0.2.0 also makes a release of them.
 name: Build
 
@@ -35,6 +35,8 @@ jobs:
         include:
           # an older system, so that the program also runs on the newer ones
           - {name: Linux, system: ubuntu-22.04, script: tools/build_linux.sh}
+          # Raspberry Pi with a 64-bit system
+          - {name: Linux-ARM, system: ubuntu-22.04-arm, script: tools/build_linux.sh}
           - {name: Windows, system: windows-latest, script: tools/build_windows.sh}
           - {name: macOS, system: macos-latest, script: tools/build_dmg.sh}
     defaults:
@@ -59,10 +61,10 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Format and warnings
-        if: runner.os == 'Linux'
+        if: matrix.name == 'Linux'
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings

@@ -150,7 +150,8 @@ After each push to `main` that changes `docs`, `.github/workflows/docs.yml` publ
 
 `.github/workflows/build.yml` runs after each push to `main` that changes more than the
 documentation. To start it by hand, click "Run workflow" on the page
-[Actions](https://github.com/hradlo-app/hradlo/actions). It does these steps on all three systems:
+[Actions](https://github.com/hradlo-app/hradlo/actions). It does these steps on Windows, macOS and Linux
+(x86-64 and ARM):
 
 1. It runs the tests.
 2. It builds the packages with `tools/build_linux.sh`, `tools/build_windows.sh` and
